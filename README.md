@@ -32,7 +32,7 @@ This README describes `main`. Homebrew installs the latest release, **v0.2.2**; 
 
 ## Native resume and fallback
 
-On native-capable Rex servers, **Claude restart recovery belongs to Rex**. Configure its [program resume support](https://www.superlogical.com/rex/docs/build/program-resume). `rex-agents status` shows `reported`, `no_record`, or `unavailable`; `status --json` also includes historical observations. An older server without the records method is `unsupported` and keeps legacy recovery.
+On native-capable Rex servers, **Claude restart recovery belongs to Rex**. Configure its [program resume support](https://www.superlogical.com/rex/docs/build/program-resume). `rex-agents status` shows native reports, read failures, and why recovery was withheld. Ordinary panes with no record have no extra line. `status --json` keeps the full native state and saved observations. An older server without the records method is `unsupported` and keeps legacy recovery.
 
 An empty record list does **not** prove that a hook is missing or that native startup finished. Rex can also return an empty list after declining a restore. Ordinary Revive therefore excludes Claude on native-capable servers, including no-hook Claude; `--only` cannot override this. Previously native-reporting panes remain excluded after a server downgrade. There is no timed or force-rescue option: during slow shell startup, recovery commands can otherwise land in the native-restored agent's input box.
 

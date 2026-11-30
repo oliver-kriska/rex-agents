@@ -469,10 +469,16 @@ function M.native_resume(sid, bid, process)
     rule = selected.rule, untrusted_reason = selected.untrusted_reason } }
 end
 
+-- Read once per inspected leaf, only when a caller needs native ownership.
+-- A picker selection gets a new observation at execution, outside this view.
+local function leaf_native(sid, leaf)
+  if not leaf.native then leaf.native = M.native_resume(sid, leaf.block_id, leaf.process) end
+  return leaf.native
+end
+
 -- Only process-based classification proves a replacement program. Label-based service
 -- entries and unknown foreground children may still be running shell startup code.
-local function native_observation(leaf, previous, server, kind)
-  local current = leaf.native or { state = "unavailable" }
+local function native_observation(current, leaf, previous, server, kind)
   local record = current.record
   local old = previous and previous.native and previous.native.record
   local observed_on = record and server
@@ -502,7 +508,9 @@ local function native_service_conflict(view, panes)
     for _, leaf in ipairs(M.leaves(w.layout)) do
       local e = panes[leaf.block_id] or {}
       if e.kind == "services" or M.config.services.labels[leaf.label] ~= nil then
-        local reason = M.native_recovery_reason(e, leaf.native)
+        local observation = leaf_native(view.session_id, leaf)
+        local reason = M.native_recovery_reason(e, observation)
+          or (observation.state == "unavailable" and "native resume records unavailable")
         if reason then return "session-wide services blocked: " .. tostring(leaf.label or leaf.block_id) .. ": " .. reason end
       end
     end
@@ -524,7 +532,7 @@ local function leaf_info(sid, id, labels)
     info.pid = pr.foreground.pid
     if not info.cwd then info.cwd = pr.foreground.cwd end
   end
-  info.native = M.native_resume(sid, id, pr)
+  info.process = pr
   return info
 end
 
@@ -1339,7 +1347,7 @@ function M.save()
         local prev = old.panes[bid]
         if e and e._pids then pids[bid], e._pids = e._pids, nil end
         if e then
-          e.native = native_observation(leaf, prev and prev.kind == e.kind and prev or nil, server, e.kind)
+          e.native = native_observation(leaf_native(v.session_id, leaf), leaf, prev and prev.kind == e.kind and prev or nil, server, e.kind)
           e.session_id, e.session, e.window = v.session_id, v.label, w.label
           e.label, e.cwd, e.seen, e.alive_on = leaf.label, leaf.cwd, now, server
           panes[bid] = e
@@ -1347,7 +1355,7 @@ function M.save()
           -- Forget it only if it ran under THIS server and has since exited: you closed it yourself.
           -- Anything else (server restarted, not revived yet) stays until it is brought back.
           if not M.same_server(prev.alive_on, server, legacy) then
-            prev.native = native_observation(leaf, prev, server)
+            prev.native = native_observation(leaf_native(v.session_id, leaf), leaf, prev, server)
             panes[bid] = prev
           end
         end
@@ -1474,11 +1482,12 @@ function M.status()
           elseif not classified then state = "busy (different program)"
           elseif not AGENT_KINDS[e.kind] or not M.config.hub then state = "running"
           else state = hub_state(bid, hub, classified, names) end
+          local native = leaf_native(v.session_id, leaf)
           local blocked = pane == "idle" and ((e.kind == "services" and service_conflict)
-            or M.native_recovery_reason(saved or e, leaf.native)) or nil
+            or M.native_recovery_reason(saved or e, native)) or nil
           rows[#rows + 1] = { session = v.label, session_id = v.session_id, window = w.label, label = leaf.label,
             block_id = bid, kind = e.kind, hub_name = hub, env_hub = env_hub, state = state, reason = reason,
-            native = leaf.native, native_saved = saved and saved.native, recovery_blocked = blocked,
+            native = native, native_saved = saved and saved.native, recovery_blocked = blocked,
             resume_command = blocked and M.manual_command(saved or e) or nil }
         end
       end
@@ -1753,6 +1762,7 @@ function M.publish_started(sid, bid, requested_name, budget)
         end
         e.session, e.session_id = v.label, sid
         local server = M.server_id()
+        local native = leaf_native(sid, leaf)
         local done = with_names_lock(function()
           local doc = M.read_json(M.paths.names)
           if not doc or doc.server ~= server then doc = M.names_doc({}, {}, server, os.time()) end
@@ -1769,7 +1779,7 @@ function M.publish_started(sid, bid, requested_name, budget)
           if os.time() >= deadline or M.server_id() ~= server then return false end
           e.cwd, e.seen, e.alive_on = leaf.cwd, os.time(), server
           local prev = snap.panes[bid]
-          e.native = native_observation(leaf, prev and prev.kind == e.kind and prev or nil, server, e.kind)
+          e.native = native_observation(native, leaf, prev and prev.kind == e.kind and prev or nil, server, e.kind)
           e._pids, e._env_hub, e._name, e._name_source = nil, nil, nil, nil
           snap.panes[bid], snap.server = e, server
           M.write_json(M.paths.snap, snap, "600")
@@ -1886,7 +1896,7 @@ function M.revive_plan()
           end
         end
       elseif SHELLS[l.leaf.fg] and e.revive and #e.revive > 0 then
-        local native = M.native_recovery_reason(e, l.leaf.native)
+        local native = M.native_recovery_reason(e, leaf_native(l.sid, l.leaf))
         local argv, reason, label = e.revive, native
         if e.kind == "labelled" then
           label = e.label
@@ -2041,13 +2051,10 @@ end
 function M.run_services(sid)
   local action = M.config.services.action
   if not action then return nil, "no services action configured" end
-  local panes = M.load_snap().panes
-  for _, view in ipairs(M.snapshot()) do
-    if view.session_id == sid then
-      local reason = native_service_conflict(view, panes)
-      if reason then return nil, reason end
-    end
-  end
+  local view = M.view(sid)
+  if not view then return nil, "session-wide services blocked: cannot inspect session" end
+  local reason = native_service_conflict(view, M.load_snap().panes)
+  if reason then return nil, reason end
   -- the same rex binary bin/rex-agents ran (PATH here prefers the installed app's)
   local argv = { env("REX_AGENTS_REX", "rex"), "--autostart=false" }
   local pin = os.getenv("REX_AGENTS_SERVER")

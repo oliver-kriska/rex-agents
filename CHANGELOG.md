@@ -4,6 +4,7 @@
 
 - On Rex servers with native program resume, **Revive leaves Claude Code to Rex**, even when no hook reported a session. An empty pane can still be waiting for Rex to restore Claude. Use `rex-agents status` to see why a pane was skipped. Amp fallback, legacy Claude recovery on older servers, and reopening parked projects remain available.
 - For each pane Revive withholds, `rex-agents revive` and `rex-agents status` print the saved command (`run it yourself: cd … && claude --resume …`, also `resume_command` in `status --json`). It is printed only, never typed, so you can paste it into the pane if Rex did not bring the conversation back.
+- `rex-agents status` prints a pane's native line only when it explains something (a report, a failed read, or why the pane was withheld). `status --json` still has the full native state. On native-capable servers, session-wide services are withheld when native resume records cannot be read, and the services check inspects only the target session.
 
 ## v0.2.2 — 2026-11-25
 

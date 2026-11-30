@@ -278,7 +278,7 @@ local function cmd_status(a)
   local pending, idle = 0, 0
   for _, r in ipairs(st.rows) do
     row(cut(r.session, 18), cut(r.window, 14), cut(r.label, 12), r.kind, r.hub_name or "-", r.state)
-    if r.native and r.native.state ~= "unsupported" then
+    if r.native and (r.recovery_blocked or r.native.state == "reported" or r.native.state == "unavailable") then
       local record = r.native.record
       print("  native: " .. r.native.state .. (record and
         (record.trusted and " (trusted at observation)" or " (not trusted: " .. (record.untrusted_reason or "unknown") .. ")") or ""))

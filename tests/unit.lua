@@ -441,7 +441,7 @@ do
   end
   local leaf = { block_id = "b", label = "worker", fg = "claude-version", pid = 42 }
   A.snapshot = function()
-    leaf.native = A.native_resume("s", "b", process)
+    leaf.native, leaf.process = nil, process
     return { { session_id = "s", label = "Project", windows = { { label = "Agents", layout = leaf } } } }
   end
   A.classify = function() if running then return { kind = kind, fresh = { kind }, revive = { kind, "--resume", "exact-id" } } end end
@@ -569,11 +569,13 @@ do
   -- A native service in one pane must veto the whole-session action, not just its own row.
   A.config.services = { action = "test_services", labels = { worker = true, sibling = true } }
   local snapshot = A.snapshot
-  A.snapshot = function()
-    return { { session_id = "s", windows = { { layout = { before = {
+  A.view = function(sid)
+    if sid ~= "s" then return nil end
+    return { session_id = sid, windows = { { layout = { before = {
       block_id = "b", label = "worker", native = { state = "reported", record = record } },
-      after = { block_id = "idle", label = "sibling", fg = "zsh" } } } } } }
+      after = { block_id = "idle", label = "sibling", fg = "zsh" } } } } }
   end
+  A.snapshot = function() return { A.view("s") } end
   A.write_json(A.paths.snap, { panes = { idle = { kind = "services" } } })
   plan = A.revive_plan()
   check("native service blocks idle sibling and notice count", { #plan.services, plan.service_panes, #plan.skipped }, { 0, 0, 1 })
@@ -581,6 +583,15 @@ do
   local result, reason = A.run_services("s")
   check("service execution rechecks native conflict", { result == nil, reason:find("session-wide services blocked", 1, true) ~= nil },
     { true, true })
+  result, reason = A.run_services("gone")
+  check("services cannot start without the target view", { result == nil, reason },
+    { true, "session-wide services blocked: cannot inspect session" })
+  A.view = function() return { session_id = "s", windows = { { layout = {
+    block_id = "idle", fg = "zsh", native = { state = "unavailable" } } } } } end
+  result, reason = A.run_services("s")
+  check("services cannot start when native records are unreadable", { result == nil, reason },
+    { true, "session-wide services blocked: idle: native resume records unavailable" })
+  A.view = saved.view
   A.snapshot = snapshot
   running, kind, server, leaf.fg, leaf.pid = true, "services", "service-old", "claude-version", 42
   process, response = { foreground = { pid = 42, name = "claude-version" } }, { records = { record } }
