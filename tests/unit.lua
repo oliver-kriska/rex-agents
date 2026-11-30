@@ -758,6 +758,30 @@ do
   asked = {}
   actions.park_session(ctx)
   check("same acknowledged conversation can close", closed, 2)
+  -- The prompt can outlive a foreground change. A shell can have a suspended job.
+  local live_pid = assert(tonumber(A.exec({ "/bin/sh", "-c", "echo $PPID" }).stdout))
+  local exited_pid = assert(tonumber(A.exec({ "/bin/sh", "-c", "echo $$" }).stdout))
+  for _, case in ipairs({
+    { "busy", live_pid, 0 }, { "lookup interrupted", live_pid, 0 }, { "exited", exited_pid, 1 },
+  }) do
+    local leaf = { block_id = "b", fg = "claude", pid = case[2] }
+    A.view = function() return { label = "Demo", windows = { { label = "Work", window_id = "w", layout = leaf } } } end
+    rex.ui.pick = function(fields)
+      if #fields.items == 1 then return "ok" end
+      leaf = { block_id = "b", fg = "zsh", pid = 8 }
+      return "close"
+    end
+    rex.exec = function(argv, opts)
+      if case[1] == "lookup interrupted" and argv[1] == "/bin/ps" then
+        return { ok = false, code = -1, timed_out = true, stdout = "", stderr = "" }
+      end
+      return original.exec(argv, opts)
+    end
+    local prior = closed
+    actions.park_session(ctx)
+    check("park rechecks saved Claude behind shell: " .. case[1], closed - prior, case[3])
+  end
+  rex.exec = original.exec
   answers, asked, writes = { "My tab" }, {}, {}
   actions.save_tab_template(ctx, {})
   check("input prefilled from tab", asked[1].value, "Work")
@@ -779,6 +803,7 @@ do
   end
   local current
   A.view = function() return current end
+  local prior = closed
   for _, change in ipairs({ "new pane", "new foreground program" }) do
     current = view("Work", "/project")
     rex.ui.pick = function(fields)
@@ -789,7 +814,7 @@ do
       return "close"
     end
     actions.park_session(ctx)
-    check("park keeps session for " .. change .. " after save", closed, 2)
+    check("park keeps session for " .. change .. " after save", closed, prior)
   end
   for _, action in ipairs({ "save_session_template", "save_tab_template" }) do
     current = view("Before", "/before")

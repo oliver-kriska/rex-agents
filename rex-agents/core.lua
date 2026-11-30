@@ -1234,8 +1234,8 @@ end
 local function process_start(pid)
   local r = exec({ "/bin/ps", "-p", tostring(pid), "-o", "lstart=" }, { env = { LC_ALL = "C" } })
   if r and r.ok and trim(r.stdout) ~= "" then return trim(r.stdout) end
-  -- ps exits unsuccessfully with no output for a PID that no longer exists.
-  if r and not r.ok and r.stdout == "" and r.stderr == "" then return false end
+  -- ps exits 1 without output for a missing PID. A killed or timed-out ps proves nothing.
+  if r and r.code == 1 and not r.timed_out and r.stdout == "" and r.stderr == "" then return false end
   return nil -- unavailable is not proof that the owner died
 end
 
@@ -2338,7 +2338,9 @@ function M.close_parked(sid, before, busy)
   for _, w in ipairs(current.windows) do
     for _, leaf in ipairs(M.leaves(w.layout)) do
       local old = saved[leaf.block_id]
-      if not old or (not SHELLS[leaf.fg] and (leaf.pid ~= old.pid or leaf.fg ~= old.fg)) then
+      -- Returning to the shell may mean the saved program was suspended, not that it exited.
+      if not old or (not SHELLS[leaf.fg] and (leaf.pid ~= old.pid or leaf.fg ~= old.fg))
+          or (SHELLS[leaf.fg] and not SHELLS[old.fg] and (not old.pid or process_start(old.pid) ~= false)) then
         return nil, "Panes changed. Park again to close."
       end
     end

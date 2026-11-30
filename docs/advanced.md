@@ -57,7 +57,7 @@ Templates are hand-editable JSON. For example:
 - Session templates use the session name by default. `--window WINDOW_ID` uses the tab name; a default Rex tab name falls back to a pane's cwd basename. Filenames use lowercase slugs.
 - `template-open NAME` prefers `resume`; `--fresh` uses `cmd`. The template's `name` determines the new session label. A duplicate name is refused.
 - Labelled commands start first; other commands follow layout order. Guarded commands are not pretyped before duplicate/idle checks. An already-running labelled program leaves its new pane empty.
-- Park saves before asking to close. The default is No. It rechecks the tiled panes immediately before closing. Agreeing to stop Claude covers the busy **conversation in that pane**, not a particular message. Park can't detect a new turn within the same already-acknowledged conversation, Amp turns or arbitrary background jobs.
+- Park saves before asking to close. The default is No. It rechecks the tiled panes immediately before closing. If a saved program has returned to the shell, Park keeps the session open unless it can confirm that the program exited. Agreeing to stop Claude covers the busy **conversation in that pane**, not a particular message. Park can't detect a new turn within the same already-acknowledged conversation, Amp turns or arbitrary background jobs.
 
 **Move a running tab** with `rex window move -s SOURCE WINDOW_ID --to DESTINATION` (Rex server preview.24+). It moves the existing panes, processes and scrollback into another session without stopping anything. **Park** is for closing a whole project and continuing it later. **Copy** is for staging a separate layout while leaving the original alone.
 
@@ -127,7 +127,7 @@ Those are the defaults. Set a key to `false` to disable its binding while keepin
 
 ## Recognition and status
 
-- Claude is recognised by executable basename `claude`. IDs come from `~/.claude/sessions/<pid>.json`, including relaunched descendants up to two levels down. Supported flags come from argv or `CLAUDE_CODE_RELAUNCH_RESUME_HINT_FLAGS`; prompt/conversation-selector flags are removed before adding the saved ID. Print-mode processes are not separately excluded, but `-p`/`--print` is removed on restore. The parser cannot anticipate every future value-taking flag.
+- rex-agents recognises Claude when the basename of `argv[0]` is `claude`. Rex's foreground `name` and the native resume record's `owner.name` can instead be a version such as `2.1.332`. IDs come from `~/.claude/sessions/<pid>.json`, including relaunched descendants up to two levels down. Supported flags come from argv or `CLAUDE_CODE_RELAUNCH_RESUME_HINT_FLAGS`; prompt/conversation-selector flags are removed before adding the saved ID. Print-mode processes are not separately excluded, but `-p`/`--print` is removed on restore. The parser cannot anticipate every future value-taking flag.
 - Interactive Amp IDs come from open `threads/T-….log` files via `lsof`. Without an ID it starts plain `amp`, with a picker warning. Original interactive launch flags are not retained. Runner/orb modes replay saved arguments.
 - Viewers replay their basename and argv through PATH, not their original absolute executable path. They do not add conversation discovery for unsupported agents.
 - Foreground shells, unrecognised programs and floating panes are not recorded as agents.

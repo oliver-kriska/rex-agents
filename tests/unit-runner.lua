@@ -20,8 +20,8 @@ rex = {
     local words = {}
     for _, arg in ipairs(argv) do words[#words + 1] = quote(arg) end
     -- Unit cases use only short-lived local tools; timeout/async behaviour belongs to e2e.
-    local result = os.execute("exec " .. table.concat(words, " ") .. " <" .. quote(input) .. " >" .. quote(out) .. " 2>" .. quote(err))
-    local r = { ok = result == 0 or result == true, stdout = read(out), stderr = read(err) }
+    local ok, why, code = os.execute("exec " .. table.concat(words, " ") .. " <" .. quote(input) .. " >" .. quote(out) .. " 2>" .. quote(err))
+    local r = { ok = ok == true, code = why == "exit" and code or -1, stdout = read(out), stderr = read(err) }
     os.remove(out); os.remove(err); os.remove(input)
     return r
   end,
