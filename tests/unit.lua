@@ -676,10 +676,13 @@ do
   A.save = function() saves = saves + 1 end
   A.revive_plan = function() return { todo = { { bid = "b", e = { kind = "amp" } } }, services = {} } end
   A.template_names = function() return { "demo", "other" } end
+  A.load_template = function()
+    return { windows = { {}, {} }, saved_at = "2026-11-30 17:05" }
+  end
   A.view = function() return { label = "Demo", windows = { { window_id = "w", label = "Work" } } } end
   A.template_save = function(_, name) writes[#writes + 1] = name or "Demo"; return { saved = "demo.json", windows = 1, name = name or "Demo" } end
   A.busy_claude = function() return {} end
-  A.close_session = function() closed = closed + 1; return {} end
+  rex.call = function(method) assert(method == "session.destroy"); closed = closed + 1; return {} end
   require("rex-agents.actions"){ bin = "/test/rex-agents" }
   local ctx = { session_id = "s", window_id = "w" }
   for _, reason in ipairs({ "missing", "unsupported", "no_client", "busy", "failed", "cancelled", "timeout" }) do
@@ -710,7 +713,8 @@ do
   local eligible_plan = A.revive_plan
   A.revive_plan = function()
     local plan = eligible_plan()
-    plan.skipped = { { bid = "withheld", reason = "native recovery unresolved" } }
+    plan.skipped = { { bid = "withheld", location = "Demo › Work", label = "shell", summary = "Rex handles Claude recovery",
+      reason = "private-path", command = "private-argv" } }
     return plan
   end
   answers, asked = { {} }, {}
@@ -718,13 +722,42 @@ do
   check("mixed picker explains withheld panes", asked[1].title,
     "Bring back saved programs (1 withheld; see rex-agents status)")
   check("withheld pane cannot be selected", #asked[1].items, 1)
+  answers, asked = { "withheld" }, {}
+  actions.explain_withheld(ctx)
+  local payload = rex.json.encode(asked[1])
+  check("diagnostic shows only the public reason; selection cannot start a program",
+    { asked[1].items[1].title, asked[1].items[1].subtitle, payload:find("private-", 1, true) ~= nil, #panes },
+    { "Demo › Work", "Rex handles Claude recovery", false, 1 })
   A.revive_plan = eligible_plan
-  answers = { "demo", "fresh" }
+  answers, asked = { "demo", "fresh" }, {}
   actions.open_project(ctx)
+  check("template picker shows count and saved time", { asked[1].items[1].detail, asked[1].items[1].subtitle },
+    { "2 tabs", "Saved 2026-11-30 17:05" })
   check("fresh mode passed to CLI", panes[2], { "/test/rex-agents", "template-open", "demo", "--linger", "--fresh" })
   answers = { "close" }
   actions.park_session(ctx)
   check("confirmed park closes", closed, 1)
+  -- One busy conversation both before and after, but not the same one. A count or cwd
+  -- comparison would destroy the session without acknowledging the new work.
+  local conversation = "first"
+  A.busy_claude = saved.busy_claude
+  A.view = function() return { label = "Demo", windows = { { window_id = "w", label = "Work",
+    layout = { block_id = "b", fg = "claude", pid = 7 } } } } end
+  A.prefetch_views = function() end
+  A.argv = function() return { "claude" } end
+  A.claude_session_of = function() return { cwd = "/same", sessionId = conversation, status = "busy" } end
+  asked = {}
+  rex.ui.pick = function(fields)
+    asked[#asked + 1] = fields
+    conversation = "second"
+    return #asked == 1 and "close" or "ok"
+  end
+  actions.park_session(ctx)
+  check("busy close is explicit and refuses a changed conversation", { asked[1].items[1].id, asked[1].items[2].title,
+    closed, #asked }, { "keep", "Stop Claude turn and close", 1, 2 })
+  asked = {}
+  actions.park_session(ctx)
+  check("same acknowledged conversation can close", closed, 2)
   answers, asked, writes = { "My tab" }, {}, {}
   actions.save_tab_template(ctx, {})
   check("input prefilled from tab", asked[1].value, "Work")
@@ -746,6 +779,18 @@ do
   end
   local current
   A.view = function() return current end
+  for _, change in ipairs({ "new pane", "new foreground program" }) do
+    current = view("Work", "/project")
+    rex.ui.pick = function(fields)
+      if #fields.items == 1 then return "ok" end
+      current = view("Work", "/project")
+      local leaf = current.windows[1].layout
+      if change == "new pane" then leaf.block_id = "new" else leaf.fg, leaf.pid = "editor", 42 end
+      return "close"
+    end
+    actions.park_session(ctx)
+    check("park keeps session for " .. change .. " after save", closed, 2)
+  end
   for _, action in ipairs({ "save_session_template", "save_tab_template" }) do
     current = view("Before", "/before")
     rex.ui.input = function()
@@ -766,6 +811,13 @@ do
     check("closed " .. gone .. " reports not found", { ok, tostring(err):find("not found", 1, true) ~= nil }, { false, true })
     check("closed " .. gone .. " writes no stale template", A.read_file(A.template_path("gone-" .. gone)), nil)
   end
+  A.load_template = saved.load_template
+  A.template_names = function() return { "missing", "save_session_template" } end
+  local displayed = {}
+  rex.ui.pick = function(fields) displayed[1] = fields; return nil, "cancelled" end
+  actions.open_project(ctx)
+  check("unreadable template does not hide its valid neighbor", { displayed[1].items[1].subtitle, displayed[1].items[2].detail },
+    { "Cannot read template", "1 tab" })
   A.paths.templates = templates
   A.exec({ "rm", "-rf", tmp })
   for k in pairs(A) do A[k] = nil end

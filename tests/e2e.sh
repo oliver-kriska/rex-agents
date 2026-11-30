@@ -444,7 +444,19 @@ ok "status after revive: all ok; verify catches duplicates, leaked fields, chang
 
 # ---- (c) park and reopen
 PARK=$(rx ls --json | jq -r '.sessions[] | select(.label == "Park Me") | .session_id')
-sed -i '' 's/"status":"idle"/"status":"busy"/' "$T"/claude/*.json  # revived fakes start idle; mark the turn busy
+# An idle Claude starts work while the terminal confirmation is visible. A stale yes must
+# leave it running, with the saved template intact. No competing `rex do` or layout change.
+mkfifo "$T/park-input"
+"$RA" park "$PARK" <"$T/park-input" >"$T/park-race.txt" 2>&1 &
+park_pid=$!
+exec 3>"$T/park-input"
+i=0; until grep -q '\[y/N\]' "$T/park-race.txt"; do
+  i=$((i + 1)); [ "$i" -lt 100 ] || fail "park prompt did not appear"; sleep 0.1
+done
+sed -i '' 's/"status":"idle"/"status":"busy"/' "$T"/claude/*.json
+echo y >&3; exec 3>&-
+if wait "$park_pid"; then fail "park accepted stale confirmation"; fi
+grep -q 'Claude started working' "$T/park-race.txt" && test -s "$T/templates/park-me.json" || fail "park race lost warning or template"
 echo y | "$RA" park "$PARK" >"$T/park.txt"
 grep -q "Reopen later with" "$T/park.txt" || fail "park hint"
 grep -q "Still working" "$T/park.txt" || fail "park warns about a busy Claude turn"

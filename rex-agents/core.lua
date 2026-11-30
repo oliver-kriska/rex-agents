@@ -495,10 +495,12 @@ end
 
 function M.native_recovery_reason(entry, observation)
   if (entry.native and entry.native.record) or (observation and observation.record) then
-    return "native resume was reported; restore outcome is unknown, ordinary Revive is disabled"
+    return "native resume was reported; restore outcome is unknown, ordinary Revive is disabled",
+      "Native resume reported; outcome unknown"
   end
   if entry.kind == "claude" and (not observation or observation.state ~= "unsupported") then
-    return "native Claude recovery is unresolved; ordinary Revive is disabled (see status)"
+    return "native Claude recovery is unresolved; ordinary Revive is disabled (see status)",
+      "Rex handles Claude recovery"
   end
 end
 
@@ -1875,8 +1877,9 @@ function M.revive_plan()
   local matches, parents = M.labelled_processes()
   for _, v in ipairs(views) do
     service_conflicts[v.session_id] = native_service_conflict(v, snap.panes)
-    for _, w in ipairs(v.windows) do
-      for _, leaf in ipairs(M.leaves(w.layout)) do live[leaf.block_id] = { sid = v.session_id, leaf = leaf } end
+    for i, w in ipairs(v.windows) do
+      local location = (v.label or "Session") .. " › " .. (w.label or ("Tab " .. i))
+      for _, leaf in ipairs(M.leaves(w.layout)) do live[leaf.block_id] = { sid = v.session_id, leaf = leaf, location = location } end
     end
   end
   local todo, services, seen_sid, skipped, service_entries = {}, {}, {}, {}, {}
@@ -1886,7 +1889,8 @@ function M.revive_plan()
     if l then
       if e.kind == "services" then
         if service_conflicts[l.sid] then
-          skipped[#skipped + 1] = { bid = bid, label = e.label, reason = service_conflicts[l.sid] }
+          skipped[#skipped + 1] = { bid = bid, label = e.label, location = l.location, reason = service_conflicts[l.sid],
+            summary = "Native recovery blocks the session-wide services action" }
         elseif M.config.services.action and M.pane_state(l.sid, bid) == "idle" then
           service_panes = service_panes + 1
           if not seen_sid[l.sid] then
@@ -1896,19 +1900,20 @@ function M.revive_plan()
           end
         end
       elseif SHELLS[l.leaf.fg] and e.revive and #e.revive > 0 then
-        local native = M.native_recovery_reason(e, leaf_native(l.sid, l.leaf))
+        local native, summary = M.native_recovery_reason(e, leaf_native(l.sid, l.leaf))
         local argv, reason, label = e.revive, native
         if e.kind == "labelled" then
           label = e.label
           local config = M.config.labelled[label]
-          if not config then reason = "labelled configuration removed"
+          if not config then reason, summary = "labelled configuration removed", "Labelled configuration removed"
           else
             argv = config.cmd
             reason = reason or M.labelled_running(label, matches, parents, views)
           end
         end
         if reason then
-          skipped[#skipped + 1] = { bid = bid, label = e.label, reason = reason,
+          skipped[#skipped + 1] = { bid = bid, label = e.label, location = l.location, reason = reason,
+            summary = summary or "Program is already running",
             command = native and reason == native and M.manual_command(e) or nil }
         else
           local line
@@ -2123,6 +2128,9 @@ function M.template_path(name) return M.paths.templates .. "/" .. M.slug(name) .
 function M.load_template(name)
   local t = M.read_json(M.template_path(name))
   if type(t) ~= "table" then error("template not found: " .. tostring(name), 0) end
+  if type(t.name) ~= "string" or type(t.windows) ~= "table" or #t.windows == 0 then
+    error("invalid template: " .. tostring(name), 0)
+  end
   return t
 end
 
@@ -2308,7 +2316,9 @@ function M.busy_claude(v)
         local argv = M.argv(leaf.pid)
         if argv and basename(argv[1]) == "claude" then
           local d = M.claude_session_of(leaf.pid)
-          if type(d) == "table" and d.status == "busy" then busy[#busy + 1] = d.cwd or d.sessionId end
+          if type(d) == "table" and d.status == "busy" then
+            busy[#busy + 1] = { bid = leaf.block_id, conversation = d.sessionId or leaf.pid, label = leaf.label or "Claude" }
+          end
         end
       end
     end
@@ -2316,7 +2326,30 @@ function M.busy_claude(v)
   return busy
 end
 
-function M.close_session(sid)
+-- Closing is destructive. A confirmation covers the saved panes and the busy conversations
+-- we warned about, not new work that appeared while the prompt was open.
+function M.close_parked(sid, before, busy)
+  local current = M.view(sid)
+  if not current then return nil, "Session no longer available." end
+  local saved, acknowledged = {}, {}
+  for _, w in ipairs(before.windows) do
+    for _, leaf in ipairs(M.leaves(w.layout)) do saved[leaf.block_id] = leaf end
+  end
+  for _, w in ipairs(current.windows) do
+    for _, leaf in ipairs(M.leaves(w.layout)) do
+      local old = saved[leaf.block_id]
+      if not old or (not SHELLS[leaf.fg] and (leaf.pid ~= old.pid or leaf.fg ~= old.fg)) then
+        return nil, "Panes changed. Park again to close."
+      end
+    end
+  end
+  M.prefetch_views({ current })
+  for _, turn in ipairs(busy) do acknowledged[turn.bid] = turn.conversation end
+  for _, turn in ipairs(M.busy_claude(current)) do
+    if acknowledged[turn.bid] ~= turn.conversation then
+      return nil, "Claude started working. Park again to close."
+    end
+  end
   return rex.call("session.destroy", { session_id = sid })
 end
 

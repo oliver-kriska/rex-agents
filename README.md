@@ -121,8 +121,8 @@ After a server restart, the watcher can send **“N panes can be brought back �
 ### Park a project, then continue it later
 
 1. In a project session named **Demo**, use the palette action **Agents: Park Session (close, reopen later)**.
-2. It saves the template, warns if a detected Claude turn is busy, then offers **Keep open** or **Close session**. The terminal fallback asks `[y/N]` instead.
-3. Later, press **⌘⇧T**, select `demo`, then **Continue conversations**. The terminal fallback combines template and mode in one list.
+2. **Keep open** saves without closing. If Claude is working, the other choice is **Stop Claude turn and close**. The CLI asks `[y/N]`. Both recheck before closing: if a new pane, foreground program or busy Claude conversation appeared, the session stays open. Run Park again to save and confirm the new state.
+3. Later, press **⌘⇧T**, select `demo`, then **Continue conversations**. The native picker shows the tab count and saved time. The terminal fallback combines template and mode in one list.
 4. Switch to the new session with Rex's **⌘K**. Tabs, splits and directories return, and agents with saved resume commands continue their conversations.
 
 Choose **Fresh agents** instead to start new conversations. Without a saved resume command, “Continue” uses the fresh command too; fzf omits its “continue” row in that case. The last successfully opened template comes first. Opening creates a session but does not select it in the app, and refuses a duplicate session name.
@@ -130,6 +130,8 @@ Choose **Fresh agents** instead to start new conversations. Without a saved resu
 **Save Session as Template** and **Save Tab as Template** ask for a name prefilled from the session/tab. Older servers save with that default immediately; an explicit `name` action argument skips the prompt. Filenames use lowercase slugs. Templates live in `~/.config/rex/templates/`. [Template JSON, held commands and copying tabs](docs/advanced.md#templates-and-copying-tabs).
 
 ### Inspect what can be restored
+
+Use **Agents: Explain Withheld Programs** to see why Bring Back withheld a pane or a whole-session services action. Choosing a row only dismisses the list. Saved commands and recovery IDs aren't shown; run `rex-agents status` in your terminal for those details.
 
 `status` covers recognised and saved panes, not every program on your machine. It includes missing panes and reasons an agent cannot resume. `verify` checks saved state and watcher health; `verify --against FILE` compares with an earlier `panes.json`.
 
@@ -150,6 +152,7 @@ Amp one-shot `-x` / `--execute` jobs are excluded (`--execute=…` also on `main
 | Default key | Palette action | Internal action name |
 | --- | --- | --- |
 | ⌘⇧B | Agents: Bring Back After Restart | `revive_agents` |
+| None | Agents: Explain Withheld Programs | `explain_withheld` |
 | ⌘⇧T | Agents: Open Project Template | `open_project` |
 | None | Agents: Save Session as Template | `save_session_template` |
 | None | Agents: Save Tab as Template | `save_tab_template` |

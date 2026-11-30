@@ -120,6 +120,27 @@ return function(opts)
     end,
   }
   rex.action{
+    name = "explain_withheld", title = "Agents: Explain Withheld Programs", category = "Agents",
+    keywords = "why skipped revive native recovery status",
+    description = "Show why Bring Back withheld a program, without starting it",
+    run = function()
+      local function fallback() return { message = "Run rex-agents status in your terminal for recovery details." } end
+      if not has_ui() then return fallback() end
+      A().reload_config()
+      local items = {}
+      for _, s in ipairs(A().revive_plan().skipped) do
+        -- Prompts can appear on other clients. The CLI reason and command are not display fields.
+        local title = s.location
+        if s.label and s.label ~= "shell" then title = title .. " › " .. s.label end
+        items[#items + 1] = { id = s.bid, title = title, subtitle = s.summary, icon = "terminal" }
+      end
+      if #items == 0 then return notice("No programs withheld by Bring Back.", fallback) end
+      table.sort(items, function(a, b) return a.title < b.title or (a.title == b.title and a.id < b.id) end)
+      local _, message = prompt("pick", { title = "Withheld programs", items = items, confirm = "Done" }, fallback)
+      return message
+    end,
+  }
+  rex.action{
     name = "open_project", title = "Agents: Open Project Template", category = "Agents",
     keywords = "template project session new start",
     description = "Pick a template from ~/.config/rex/templates and open it as a new session",
@@ -127,13 +148,26 @@ return function(opts)
       A().reload_config()
       local function fallback() floating(ctx, "projects", { "template-open", "--pick" }) end
       if not has_ui() then return fallback() end
-      local items = {}
+      local items, unreadable = {}, {}
       for _, name in ipairs(A().template_names()) do
-        items[#items + 1] = { id = name, title = name, icon = "folder" }
+        local ok, t = pcall(A().load_template, name)
+        local row = { id = name, title = name, icon = "folder" }
+        if ok then
+          local tabs = #t.windows
+          row.detail = tabs == 1 and "1 tab" or tabs .. " tabs"
+          if type(t.saved_at) == "string" and t.saved_at:match("^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d$") then
+            row.subtitle = "Saved " .. t.saved_at
+          end
+        else
+          unreadable[name] = true
+          row.subtitle = "Cannot read template"
+        end
+        items[#items + 1] = row
       end
       if #items == 0 then return notice("No templates yet. Save a session as a template first.", fallback) end
       local name = prompt("pick", { title = "Open project template", items = items }, fallback)
       if not name then return end
+      if unreadable[name] then return notice("Cannot open this template. Check its JSON file.", function() end) end
       local mode = prompt("pick", { title = "Open " .. name, items = {
         { id = "continue", title = "Continue conversations", icon = "terminal" },
         { id = "fresh", title = "Fresh agents", icon = "plus" },
@@ -169,12 +203,12 @@ return function(opts)
       local busy = A().busy_claude(v)
       local choice = prompt("pick", { title = "Saved " .. saved.name .. ". Close session?", items = {
         { id = "keep", title = "Keep open", icon = "terminal" },
-        { id = "close", title = "Close session", icon = "folder",
-          detail = #busy > 0 and "Claude is still working. Closing cuts those turns off." or "Reopen later from the template." },
+        { id = "close", title = #busy == 0 and "Close session" or
+          (#busy == 1 and "Stop Claude turn and close" or ("Stop %d Claude turns and close"):format(#busy)), icon = "folder" },
       } }, function() floating(ctx, "park", { "park", ctx.session_id }) end)
       if choice == "close" then
-        local _, err = A().close_session(ctx.session_id)
-        if err then error(tostring(err), 0) end
+        local ok, err = A().close_parked(ctx.session_id, v, busy)
+        if not ok then return notice(tostring(err), function() return { message = tostring(err) } end) end
       end
     end,
   }

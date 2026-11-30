@@ -85,6 +85,9 @@ rex.on("terminal.process_changed", function(a, b)
   soon()
   publish_hand_start(a, b)
 end)
+-- preview.25+: re-read current records in the next debounced save. The event payload is
+-- neither a snapshot nor permission to start a program.
+rex.on("terminal.program_resume_changed", soon)
 rex.on("block_created", soon)
 rex.on("session_created", soon)
 

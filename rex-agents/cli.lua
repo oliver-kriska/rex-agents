@@ -200,14 +200,16 @@ local function cmd_park(a)
   print(rex.json.encode({ saved = r.saved, windows = r.windows }))
   local busy = A.busy_claude(v)
   if #busy > 0 then
-    print("\nStill working: " .. table.concat(busy, ", ") .. "\nClosing now cuts those turns off.")
+    local labels = {}
+    for _, turn in ipairs(busy) do labels[#labels + 1] = turn.label end
+    print("\nStill working: " .. table.concat(labels, ", ") .. "\nClosing now cuts those turns off.")
   end
   print("\nReopen later with ⌘⇧T → " .. A.slug(r.name) .. " → continue conversations.")
   io.write(string.format("Close the %q session now? [y/N] ", v.label or sid)); io.flush()
   local ans = (io.read("*l") or ""):lower():gsub("%s", "")
   if ans == "y" or ans == "yes" then
-    local _, err = A.close_session(sid)
-    if err then print("close failed: " .. tostring(err)); rex.sleep(3) end
+    local ok, err = A.close_parked(sid, v, busy)
+    if not ok then print(tostring(err)); rex.sleep(3); error("Park did not close the session", 0) end
   else
     print("left open")
     rex.sleep(1.5)

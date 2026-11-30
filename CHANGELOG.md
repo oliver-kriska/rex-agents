@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Park warns about stopping Claude in the close choice itself. If the final check finds a new tiled pane, a changed foreground program or a newly busy Claude conversation, Park keeps the session open.
+- The native template picker shows tab counts and saved times. **Agents: Explain Withheld Programs** lists reasons from Bring Back without showing saved commands or starting anything.
+- On Rex preview.25+, a change to a native resume record schedules a watcher save using the existing 20-second debounce. Recovery ownership is unchanged.
+
 ## v0.3.0 — 2026-11-30
 
 **Revive now leaves Claude Code to Rex on servers with native program resume.** This applies even when no hook reported a session: a pane that looks empty can still be waiting for Rex to restore Claude. Amp fallback, Claude recovery on older servers, and Park, Continue and Fresh remain available.

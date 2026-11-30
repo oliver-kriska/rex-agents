@@ -57,7 +57,9 @@ Templates are hand-editable JSON. For example:
 - Session templates use the session name by default. `--window WINDOW_ID` uses the tab name; a default Rex tab name falls back to a pane's cwd basename. Filenames use lowercase slugs.
 - `template-open NAME` prefers `resume`; `--fresh` uses `cmd`. The template's `name` determines the new session label. A duplicate name is refused.
 - Labelled commands start first; other commands follow layout order. Guarded commands are not pretyped before duplicate/idle checks. An already-running labelled program leaves its new pane empty.
-- Park saves before asking to close. The default is No. Its busy-turn warning covers detected Claude turns, not arbitrary background jobs.
+- Park saves before asking to close. The default is No. It rechecks the tiled panes immediately before closing. Agreeing to stop Claude covers the busy **conversation in that pane**, not a particular message. Park can't detect a new turn within the same already-acknowledged conversation, Amp turns or arbitrary background jobs.
+
+**Move a running tab** with `rex window move -s SOURCE WINDOW_ID --to DESTINATION` (Rex server preview.24+). It moves the existing panes, processes and scrollback into another session without stopping anything. **Park** is for closing a whole project and continuing it later. **Copy** is for staging a separate layout while leaving the original alone.
 
 To copy one tab without closing the original:
 
