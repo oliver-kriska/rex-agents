@@ -2,9 +2,17 @@
 
 ## Unreleased
 
-- On Rex servers with native program resume, **Revive leaves Claude Code to Rex**, even when no hook reported a session. An empty pane can still be waiting for Rex to restore Claude. Use `rex-agents status` to see why a pane was skipped. Amp fallback, legacy Claude recovery on older servers, and reopening parked projects remain available.
-- For each pane Revive withholds, `rex-agents revive` and `rex-agents status` print the saved command (`run it yourself: cd … && claude --resume …`, also `resume_command` in `status --json`). It is printed only, never typed, so you can paste it into the pane if Rex did not bring the conversation back.
-- `rex-agents status` prints a pane's native line only when it explains something (a report, a failed read, or why the pane was withheld). `status --json` still has the full native state. On native-capable servers, session-wide services are withheld when native resume records cannot be read, and the services check inspects only the target session.
+## v0.3.0 — 2026-11-30
+
+**Revive now leaves Claude Code to Rex on servers with native program resume.** This applies even when no hook reported a session: a pane that looks empty can still be waiting for Rex to restore Claude. Amp fallback, Claude recovery on older servers, and Park, Continue and Fresh remain available.
+
+- If Claude doesn’t return, run `rex-agents status`. For a withheld pane with a saved resume command, `status` and `revive` print `run it yourself: …` rather than typing into the pane. Scripts can read `resume_command` from `status --json`.
+- Text status shows native reports, failed reads and reasons for withholding recovery. Panes with no record and nothing blocked get no extra line. JSON keeps the full native state.
+- A session-wide services action checks only its target session. If a service pane reported native resume or its native records can’t be read, the action does not run.
+
+**After `brew upgrade`:** run `rex-agents setup` from a pane on the intended Rex server to restart the watcher, then reload Rex config. No server restart is needed.
+
+Legacy recovery passed end-to-end tests on Rex preview.20 and preview.23; native recovery rules were tested on preview.25. We haven’t verified native owner detection for a real Claude child process relaunched by `/restart`.
 
 ## v0.2.2 — 2026-11-25
 

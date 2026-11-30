@@ -1,8 +1,8 @@
 # Releasing rex-agents
 
 The repository is both source code and a Homebrew tap. A release tag selects the source
-archive; the formula on `main` supplies its checksum. The latest release is v0.2.2 and its
-checksum is pinned. Follow this procedure for a new version; never recreate an existing tag.
+archive. The [formula on `main`](Formula/rex-agents.rb) pins the archive URL and checksum
+for stable installs. Follow this procedure for a new version; never recreate an existing tag.
 
 These are maintainer steps, not an automatic release script. Tags, pushes, releases and
 installation require the maintainer's approval. Do not run setup or tests against a live Rex
