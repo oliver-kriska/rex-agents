@@ -107,7 +107,10 @@ local function cmd_revive(a)
   if only ~= nil and (pick or dry) then error("--only cannot be combined with --pick or --dry-run", 0) end
   if flag(a, "--save-first") then pcall(A.save) end
   local plan = A.revive_plan()
-  for _, s in ipairs(plan.skipped) do print("skipped: " .. tostring(s.label) .. ": " .. s.reason) end
+  for _, s in ipairs(plan.skipped) do
+    print("skipped: " .. tostring(s.label) .. ": " .. s.reason)
+    if s.command then print("  run it yourself: " .. s.command) end
+  end
   if #plan.todo == 0 and #plan.services == 0 then
     print(#plan.skipped > 0 and "No eligible commands; see skipped reasons above and rex-agents status."
       or "Nothing to bring back: every saved pane is running or gone.")
@@ -253,7 +256,8 @@ local function cmd_status(a)
       rows[#rows + 1] = { session = r.session, session_id = r.session_id, window = r.window, label = r.label,
         block_id = r.block_id, kind = r.kind, hub_name = r.hub_name, env_hub = r.env_hub, state = r.state,
         pending = r.state == "restart pending", reason = r.reason,
-        native = r.native, native_saved = r.native_saved, recovery_blocked = r.recovery_blocked }
+        native = r.native, native_saved = r.native_saved, recovery_blocked = r.recovery_blocked,
+        resume_command = r.resume_command }
     end
     local result = { panes = rows, saved_at = st.saved_at, watcher = st.watcher, warnings = st.warnings, resume_prompt = st.resume_prompt }
     if A.config.hub then result.hub_env = st.hub_env end
@@ -280,6 +284,7 @@ local function cmd_status(a)
         (record.trusted and " (trusted at observation)" or " (not trusted: " .. (record.untrusted_reason or "unknown") .. ")") or ""))
     end
     if r.recovery_blocked then print("  " .. r.recovery_blocked) end
+    if r.resume_command then print("  run it yourself: " .. r.resume_command) end
     if r.state == "restart pending" then pending = pending + 1 end
     if r.state == "not running" and not r.recovery_blocked then idle = idle + 1 end
   end

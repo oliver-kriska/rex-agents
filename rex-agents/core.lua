@@ -1474,11 +1474,12 @@ function M.status()
           elseif not classified then state = "busy (different program)"
           elseif not AGENT_KINDS[e.kind] or not M.config.hub then state = "running"
           else state = hub_state(bid, hub, classified, names) end
+          local blocked = pane == "idle" and ((e.kind == "services" and service_conflict)
+            or M.native_recovery_reason(saved or e, leaf.native)) or nil
           rows[#rows + 1] = { session = v.label, session_id = v.session_id, window = w.label, label = leaf.label,
             block_id = bid, kind = e.kind, hub_name = hub, env_hub = env_hub, state = state, reason = reason,
-            native = leaf.native, native_saved = saved and saved.native,
-            recovery_blocked = pane == "idle" and ((e.kind == "services" and service_conflict)
-              or M.native_recovery_reason(saved or e, leaf.native)) or nil }
+            native = leaf.native, native_saved = saved and saved.native, recovery_blocked = blocked,
+            resume_command = blocked and M.manual_command(saved or e) or nil }
         end
       end
     end
@@ -1835,6 +1836,27 @@ function M.start_command(sid, bid, text, label, hold, agent, hub_name)
   return result, detail
 end
 
+-- The line revive types for entry E running ARGV; the leading space keeps it out of shell history.
+local function revive_line(e, argv)
+  argv = M.resume_argv(e, argv)
+  local cmd = M.hub_prefix(e) .. M.join(argv)
+  return argv, e.cwd and (" cd " .. M.quote(e.cwd) .. " && " .. cmd) or (" " .. cmd)
+end
+
+-- The same line, for a person to run in a pane that Revive withholds; nil for services (their
+-- action is session-wide) and entries without a command. Only printed, never executed.
+function M.manual_command(e)
+  if not e or e.kind == "services" then return nil end
+  local argv = e.revive
+  if e.kind == "labelled" then
+    local config = M.config.labelled[e.label]
+    argv = config and config.cmd
+  end
+  if not argv or #argv == 0 then return nil end
+  local _, line = revive_line(e, argv)
+  return trim(line)
+end
+
 -- What revive would do now: { todo = { {bid, sid, entry, line} }, services = { sid... } }.
 function M.revive_plan()
   local snap = M.load_snap()
@@ -1864,7 +1886,8 @@ function M.revive_plan()
           end
         end
       elseif SHELLS[l.leaf.fg] and e.revive and #e.revive > 0 then
-        local argv, reason, label = e.revive, M.native_recovery_reason(e, l.leaf.native)
+        local native = M.native_recovery_reason(e, l.leaf.native)
+        local argv, reason, label = e.revive, native
         if e.kind == "labelled" then
           label = e.label
           local config = M.config.labelled[label]
@@ -1875,11 +1898,11 @@ function M.revive_plan()
           end
         end
         if reason then
-          skipped[#skipped + 1] = { bid = bid, label = e.label, reason = reason }
+          skipped[#skipped + 1] = { bid = bid, label = e.label, reason = reason,
+            command = native and reason == native and M.manual_command(e) or nil }
         else
-          argv = M.resume_argv(e, argv)
-          local cmd = M.hub_prefix(e) .. M.join(argv)
-          local line = e.cwd and (" cd " .. M.quote(e.cwd) .. " && " .. cmd) or (" " .. cmd)
+          local line
+          argv, line = revive_line(e, argv)
           todo[#todo + 1] = { bid = bid, sid = l.sid, e = e, line = line, labelled = label, argv = argv }
         end
       end
@@ -1934,7 +1957,12 @@ function M.revive(plan, chosen, report)
     local observation = M.native_resume(t.sid, t.bid)
     local reason = M.native_recovery_reason(saved, observation)
       or M.native_recovery_reason(t.e, observation)
-    if reason then report("skipped: " .. tostring(t.e.label or t.bid) .. ": " .. reason); return end
+    if reason then
+      report("skipped: " .. tostring(t.e.label or t.bid) .. ": " .. reason)
+      local cmd = M.manual_command(t.e)
+      if cmd then report("  run it yourself: " .. cmd) end
+      return
+    end
     local ok, err = M.start_command(t.sid, t.bid, t.line, t.labelled, false, AGENT_KINDS[t.e.kind])
     if not ok then
       report("skipped: " .. (t.e.session or "") .. " / " .. (t.e.window or "") .. ": " .. tostring(err))

@@ -473,6 +473,8 @@ do
   check("restart empty read preserves historical evidence", A.load_snap().panes.b.native.record.owner.pid, 42)
   check("native-owned pane excluded from revive and notice count", #A.revive_plan().todo, 0)
   check("idle status explains native block", A.status().rows[1].recovery_blocked ~= nil, true)
+  check("withheld pane prints its resume command", A.revive_plan().skipped[1].command, "claude --resume exact-id")
+  check("status shows the withheld pane's resume command", A.status().rows[1].resume_command, "claude --resume exact-id")
   response, failure = nil, 'method not found: "program_resume_records" (status=404 code=method_not_found)'
   A.save()
   check("downgrade does not silently revive native-owned pane", #A.revive_plan().todo, 0)
@@ -495,6 +497,17 @@ do
   A.start_command = function(_, _, line) launched[#launched + 1] = line; return true end
   A.revive(plan, { b = true }, function() end)
   check("legacy Claude executes", #launched, 1)
+  check("legacy plan has no withheld command", #plan.skipped, 0)
+  -- The printed command is the line Revive would type: cd, HUB_NAME and the rejoin prompt included.
+  A.config.hub, A.config.hub_env, A.config.resume_prompt = true, true, "rejoin the hub"
+  A.write_json(A.paths.snap, { server = "one", panes = { b = { kind = "claude", alive_on = "one",
+    revive = { "claude", "--resume", "11111111-2222-3333-4444-555555555555" }, cwd = "/tmp/a b", hub_name = "worker-1" } } })
+  local typed = A.revive_plan().todo[1].line
+  check("manual command matches the typed line", " " .. A.manual_command(A.load_snap().panes.b), typed)
+  check("manual command keeps cd and HUB_NAME", { typed:find(" cd '/tmp/a b' && ", 1, true) == 1,
+    typed:find("HUB_NAME=worker-1 claude", 1, true) ~= nil }, { true, true })
+  A.config.hub, A.config.hub_env, A.config.resume_prompt = false, nil, nil
+  legacy()
   for _, case in ipairs({ "empty", "timeout", "malformed" }) do
     response, failure = case == "empty" and { records = {} } or case == "malformed" and { records = { bogus = true } } or nil, "timeout"
     launched = {}
@@ -502,6 +515,10 @@ do
     check("stale selection cannot bypass " .. case, #launched, 0)
     check("ordinary picker excludes " .. case, #A.revive_plan().todo, 0)
   end
+  local reported = {}
+  A.revive(plan, { b = true }, function(l) reported[#reported + 1] = l end)
+  check("stale selection prints the command instead of typing it",
+    { #launched, reported[#reported] }, { 0, "  run it yourself: claude --resume exact-id" })
   A.block_call = function(_, method) if method == "process" then return process end; return response, failure end
   running, leaf.fg, leaf.pid = true, "claude-version", 42
   process = { foreground = { pid = 42, name = "claude-version" } }
@@ -560,6 +577,7 @@ do
   A.write_json(A.paths.snap, { panes = { idle = { kind = "services" } } })
   plan = A.revive_plan()
   check("native service blocks idle sibling and notice count", { #plan.services, plan.service_panes, #plan.skipped }, { 0, 0, 1 })
+  check("session-wide service veto has no per-pane command", plan.skipped[1].command, nil)
   local result, reason = A.run_services("s")
   check("service execution rechecks native conflict", { result == nil, reason:find("session-wide services blocked", 1, true) ~= nil },
     { true, true })
