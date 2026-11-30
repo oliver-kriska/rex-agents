@@ -105,8 +105,15 @@ return function(opts)
       -- The CLI rechecks that each selected pane is idle immediately before typing.
       local plan = A().revive_plan()
       local items = A().revive_items(plan)
-      if #items == 0 then return notice("Nothing to bring back: every saved pane is running or gone.", fallback) end
-      local ids = prompt("pick", { title = "Bring back saved programs", multiple = true, items = items,
+      if #items == 0 then
+        return notice(plan.skipped and #plan.skipped > 0
+          and "No eligible programs. Run rex-agents status for recovery details."
+          or "Nothing to bring back: every saved pane is running or gone.", fallback)
+      end
+      local withheld = #(plan.skipped or {})
+      local title = "Bring back saved programs"
+      if withheld > 0 then title = title .. (" (%d withheld; see rex-agents status)"):format(withheld) end
+      local ids = prompt("pick", { title = title, multiple = true, items = items,
         confirm = "Start selected" }, fallback)
       if not ids or #ids == 0 then return end
       floating(ctx, "revive", { "revive", "--only", table.concat(ids, ","), "--linger" })

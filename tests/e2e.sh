@@ -239,6 +239,8 @@ st() { "$RA" status --json | jq -r --arg s "$1" --arg l "$2" '[.panes[] | select
 [ "$(st Proj mgr)" = "restart pending" ] || { "$RA" status; fail "status: mgr is restart pending"; }
 [ "$("$RA" status --json | jq '[.panes[]] | length')" = 12 ] || fail "status lists agents, labelled and services"
 "$RA" status --json | jq -e '[.panes[] | select(.session_id == null or .block_id == null)] | length == 0' >/dev/null || fail "status rows carry session and block ids"
+"$RA" status --json | jq -e '[.panes[] | .native.state == "unsupported" and .native_saved.state == "unsupported"] | all' >/dev/null \
+  || fail "legacy status exposes current and saved native capability"
 "$RA" status | grep -q "running agent(s) have no HUB_NAME yet" || fail "status footer"
 "$RA" verify >/dev/null || { "$RA" verify; fail "verify after the first save"; }
 cp "$P" "$T/before-restart.json"

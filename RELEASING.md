@@ -11,8 +11,7 @@ session as part of packaging validation.
 ## 1. Check the release candidate
 
 - Run the tests and linters listed in [README.md](README.md#contributing-and-tests).
-- Run `tests/e2e.sh` separately with the preview.20 and the newest preview binaries using `REX_BIN`.
-  Confirm each binary with its `version` command first.
+- Confirm each Rex binary with `version`. Run `tests/e2e.sh` with `REX_BIN` set to preview.20 and then preview.23 to check legacy recovery. On a native-capable preview, use the [native policy and lifecycle checks](docs/contributing.md#rex-integration-tests) on a disposable server instead: the legacy suite expects no-hook Claude to be offered by Revive.
 - Wait for the candidate's GitHub Actions run to pass. E2e is local-only; CI does not install Rex.
 - Review the changelog and the release diff for private paths, state files and credentials.
 - Choose an unused version and update the changelog with its release date. Set `VERSION`
@@ -108,5 +107,5 @@ make check
 Update docs/contributing.md's version list and the CI mise version when appropriate. Keep the minimum
 mise version in `mise.toml` aligned with the config features used. Test a fresh checkout with
 empty `MISE_DATA_DIR`, `MISE_CACHE_DIR` and `MISE_CONFIG_DIR` before merging tool updates,
-then run Rex e2e on both supported versions. Homebrew's own formula lint/audit tooling follows
+then run the Rex checks in step 1. Homebrew's own formula lint/audit tooling follows
 Homebrew, rather than a mise pin. No development-tool update changes the installed extension.

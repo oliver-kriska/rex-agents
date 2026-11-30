@@ -1,8 +1,8 @@
 # rex-agents
 
-Bring Claude Code and Amp conversations back after a [Rex](https://www.superlogical.com/rex/) server restart. Press **⌘⇧B**, select what to resume, and continue where you left off.
+Park Claude Code and Amp projects in [Rex](https://www.superlogical.com/rex/), then reopen their layouts and conversations. After a server restart, press **⌘⇧B** to recover programs not handled by Rex's native resume support.
 
-Rex restores sessions, tabs, splits, pane labels and working directories—but not the programs inside them. Your agent panes come back as shells. rex-agents remembers which conversation and command belonged in each pane. You can also **park a project**: save its layout and conversations, close the session, and reopen it later.
+Rex restores sessions, tabs, splits, pane labels and working directories. Newer Rex servers also restore supported programs through native resume hooks and trust rules. rex-agents keeps **Amp fallback and project parking**: save a project's layout and conversations, close the session, and reopen it later. Older Rex servers still use the extension to recover Claude Code.
 
 Runs as a Lua extension inside Rex. No hub, Python, Node or separate Lua installation required.
 
@@ -22,13 +22,27 @@ https://github.com/user-attachments/assets/59f85a04-6293-4381-8673-1e98ec55dafc
 
 ## Requirements
 
-- macOS and Rex **0.1.0-preview.18 or newer**; tested on preview.18 (API 13), preview.20 (API 16), preview.21 (API 18) and preview.23 (API 19).
+- macOS and Rex **0.1.0-preview.18 or newer**; legacy recovery tested on preview.18 (API 13), preview.20 (API 16), preview.21 (API 18) and preview.23 (API 19). Native coexistence tested on preview.25 (API 24).
 - Native prompts need **Rex server preview.21+** and a compatible connected app. Older servers use floating terminal pickers.
 - **fzf** for terminal/fallback pickers; Homebrew installs it with rex-agents. Clone users: `brew install fzf`.
 - Claude Code and/or Amp installed and available to your shell for agent recovery.
 - macOS tools `ps`, `lsof`, `osascript` and `/usr/bin/nc` (normally already present).
 
 This README describes `main`. Homebrew installs the latest release, **v0.2.2**; see the [changelog](CHANGELOG.md) for changes on `main` since then.
+
+## Native resume and fallback
+
+On native-capable Rex servers, **Claude restart recovery belongs to Rex**. Configure its [program resume support](https://www.superlogical.com/rex/docs/build/program-resume). `rex-agents status` shows `reported`, `no_record`, or `unavailable`; `status --json` also includes historical observations. An older server without the records method is `unsupported` and keeps legacy recovery.
+
+An empty record list does **not** prove that a hook is missing or that native startup finished. Rex can also return an empty list after declining a restore. Ordinary Revive therefore excludes Claude on native-capable servers, including no-hook Claude; `--only` cannot override this. Previously native-reporting panes remain excluded after a server downgrade. There is no timed or force-rescue option: during slow shell startup, recovery commands can otherwise land in the native-restored agent's input box.
+
+If Claude does not return, inspect Rex's resume configuration and server logs. For deliberate reopening, use a template saved while the conversation was running. Do not assume a post-restart empty shell still contains enough information to capture that conversation into a new template. Amp's non-reporting configuration continues to use explicit Revive.
+
+An observed native report also excludes configured viewers or labelled programs from Revive. If a configured service pane reports native recovery, the extension blocks the whole session's services action, because that action may touch other panes too.
+
+**Park, Open Project Template, Continue and Fresh are unchanged.** They create new panes from commands you explicitly saved; they do not execute commands imported from native reports. Native observations contain metadata only, never a copy of the reported command.
+
+The watcher still publishes hub names and new process IDs after native restart. Rex does not apply the extension's `HUB_NAME` injection or `resume_prompt` rejoin text; those remain features of extension-launched recovery and templates. This integration does not modify your hooks, native trust rules or live server configuration.
 
 ## Install
 
@@ -73,8 +87,8 @@ Put that PATH line in your shell startup file too. Setup does not change PATH, a
 
 1. Install, reload config, and run Claude Code or Amp normally in a tiled pane.
 2. Run `rex-agents save`, then `rex-agents status` and `rex-agents verify`.
-3. After a Rex server restart, wait for your restored panes to reach empty shell prompts.
-4. Press **⌘⇧B**. All rows start selected; toggle the programs you want, then **⌘Return** confirms the native picker. **Esc** cancels.
+3. After a Rex server restart, let Rex restore native-supported programs. Run `rex-agents status` if a pane stays empty.
+4. Press **⌘⇧B** for eligible fallback programs. All offered rows start selected; toggle the programs you want, then **⌘Return** confirms the native picker. **Esc** cancels.
 5. Results appear briefly in a floating pane. In the terminal fallback, **Tab** toggles, **Enter** confirms, and any key dismisses results.
 
 For one recognised agent, output looks like this (captured on a private test server with a fake agent; save age varies):

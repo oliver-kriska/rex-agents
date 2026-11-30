@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Rex servers with native program resume, **Revive leaves Claude Code to Rex**, even when no hook reported a session. An empty pane can still be waiting for Rex to restore Claude. Use `rex-agents status` to see why a pane was skipped. Amp fallback, legacy Claude recovery on older servers, and reopening parked projects remain available.
+
 ## v0.2.2 — 2026-11-25
 
 - The watcher tries to publish each hand-started agent once. A failed try was repeated whenever the agent's pane switched back to it, for example after a long Claude Code tool call, blocking the watcher for up to 3 s each time. Failures are left to the regular saves, and the warning states the real time limit.

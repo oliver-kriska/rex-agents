@@ -417,6 +417,98 @@ function M.block_call(sid, method, args)
 end
 local block_call = M.block_call
 
+-- Observation only: never persist or execute the command supplied by a native report.
+-- A successful empty read is not evidence that native startup finished or was allowed.
+function M.native_resume(sid, bid, process)
+  local ok, r, err = pcall(M.block_call, sid, "program_resume_records", { block_id = bid })
+  if not ok or not r then
+    local unsupported = ok and tostring(err):find('method not found: "program_resume_records"', 1, true)
+      and tostring(err):find("code=method_not_found", 1, true)
+    return { state = unsupported and "unsupported" or "unavailable" }
+  end
+  if type(r) ~= "table" or type(r.records) ~= "table" then return { state = "unavailable" } end
+  local n = 0
+  for k, record in pairs(r.records) do
+    n = n + 1
+    if type(k) ~= "number" or k < 1 or k % 1 ~= 0 or type(record) ~= "table"
+      or type(record.owner) ~= "table" or type(record.owner.pid) ~= "number"
+      or type(record.owner.name) ~= "string" or type(record.program) ~= "string"
+      or type(record.reported_at) ~= "string" then return { state = "unavailable" } end
+  end
+  if n ~= #r.records then return { state = "unavailable" } end
+  if n == 0 then return { state = "no_record" } end
+  process = process or M.block_call(sid, "process", { block_id = bid })
+  if not process then return { state = "unavailable" } end
+  local owners = {}
+  for _, p in ipairs(process.ancestors or {}) do owners[p.pid] = p.name end
+  if process.foreground then owners[process.foreground.pid] = process.foreground.name end
+  -- Claude /restart leaves the original process in the foreground. Only its
+  -- session-bearing descendant may supply a child-owned Claude report.
+  local fg = process.foreground
+  for _, record in ipairs(r.records) do
+    if record.program == "claude" and not owners[record.owner.pid] and fg and not SHELLS[fg.name] then
+      local argv = M.argv(fg.pid)
+      local child = argv and basename(argv[1]) == "claude" and M.claude_child(fg.pid)
+      if child then
+        local name = exec({ "ps", "-p", tostring(child), "-o", "comm=" })
+        if name and name.ok then owners[child] = basename(name.stdout:gsub("%s+$", "")) end
+      end
+      break
+    end
+  end
+  local selected
+  for _, record in ipairs(r.records) do
+    if record.owner.name ~= "" and owners[record.owner.pid] == record.owner.name then
+      if not selected or record.chosen then selected = record end
+      if record.chosen then break end
+    end
+  end
+  if not selected then return { state = "no_record" } end
+  return { state = "reported", record = { owner = selected.owner, program = selected.program,
+    reported_at = selected.reported_at, chosen = selected.chosen == true, trusted = selected.trusted == true,
+    rule = selected.rule, untrusted_reason = selected.untrusted_reason } }
+end
+
+-- Only process-based classification proves a replacement program. Label-based service
+-- entries and unknown foreground children may still be running shell startup code.
+local function native_observation(leaf, previous, server, kind)
+  local current = leaf.native or { state = "unavailable" }
+  local record = current.record
+  local old = previous and previous.native and previous.native.record
+  local observed_on = record and server
+  local observed_process = record and { pid = leaf.pid, name = leaf.fg }
+  local old_server = old and (previous.native.observed_on or previous.alive_on)
+  local old_process = old and (previous.native.observed_process or old.owner)
+  local replacement = kind and kind ~= "services" and kind ~= "labelled" and leaf.pid and leaf.fg and not SHELLS[leaf.fg]
+  if not record and old and ((old_server ~= server and not replacement)
+    or (old_server == server and old_process.pid == leaf.pid and old_process.name == leaf.fg)) then
+    record, observed_on, observed_process = old, old_server, old_process
+  end
+  return { state = current.state, record = record, observed_on = observed_on, observed_process = observed_process }
+end
+
+function M.native_recovery_reason(entry, observation)
+  if (entry.native and entry.native.record) or (observation and observation.record) then
+    return "native resume was reported; restore outcome is unknown, ordinary Revive is disabled"
+  end
+  if entry.kind == "claude" and (not observation or observation.state ~= "unsupported") then
+    return "native Claude recovery is unresolved; ordinary Revive is disabled (see status)"
+  end
+end
+
+-- A service action can touch every configured service pane, including busy ones.
+local function native_service_conflict(view, panes)
+  for _, w in ipairs(view.windows) do
+    for _, leaf in ipairs(M.leaves(w.layout)) do
+      local e = panes[leaf.block_id] or {}
+      if e.kind == "services" or M.config.services.labels[leaf.label] ~= nil then
+        local reason = M.native_recovery_reason(e, leaf.native)
+        if reason then return "session-wide services blocked: " .. tostring(leaf.label or leaf.block_id) .. ": " .. reason end
+      end
+    end
+  end
+end
+
 local function file_url_path(u)
   return (u:gsub("^file://[^/]*", ""):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
 end
@@ -432,6 +524,7 @@ local function leaf_info(sid, id, labels)
     info.pid = pr.foreground.pid
     if not info.cwd then info.cwd = pr.foreground.cwd end
   end
+  info.native = M.native_resume(sid, id, pr)
   return info
 end
 
@@ -1246,13 +1339,17 @@ function M.save()
         local prev = old.panes[bid]
         if e and e._pids then pids[bid], e._pids = e._pids, nil end
         if e then
+          e.native = native_observation(leaf, prev and prev.kind == e.kind and prev or nil, server, e.kind)
           e.session_id, e.session, e.window = v.session_id, v.label, w.label
           e.label, e.cwd, e.seen, e.alive_on = leaf.label, leaf.cwd, now, server
           panes[bid] = e
         elseif prev then
           -- Forget it only if it ran under THIS server and has since exited: you closed it yourself.
           -- Anything else (server restarted, not revived yet) stays until it is brought back.
-          if not M.same_server(prev.alive_on, server, legacy) then panes[bid] = prev end
+          if not M.same_server(prev.alive_on, server, legacy) then
+            prev.native = native_observation(leaf, prev, server)
+            panes[bid] = prev
+          end
         end
       end
     end
@@ -1352,6 +1449,7 @@ function M.status()
   local views = M.snapshot()
   local matches, parents = M.labelled_processes()
   for _, v in ipairs(views) do
+    local service_conflict = native_service_conflict(v, snap.panes)
     for _, w in ipairs(v.windows) do
       for _, leaf in ipairs(M.leaves(w.layout)) do
         local bid = leaf.block_id
@@ -1377,7 +1475,10 @@ function M.status()
           elseif not AGENT_KINDS[e.kind] or not M.config.hub then state = "running"
           else state = hub_state(bid, hub, classified, names) end
           rows[#rows + 1] = { session = v.label, session_id = v.session_id, window = w.label, label = leaf.label,
-            block_id = bid, kind = e.kind, hub_name = hub, env_hub = env_hub, state = state, reason = reason }
+            block_id = bid, kind = e.kind, hub_name = hub, env_hub = env_hub, state = state, reason = reason,
+            native = leaf.native, native_saved = saved and saved.native,
+            recovery_blocked = pane == "idle" and ((e.kind == "services" and service_conflict)
+              or M.native_recovery_reason(saved or e, leaf.native)) or nil }
         end
       end
     end
@@ -1461,6 +1562,10 @@ function M.verify(against)
   local count, agents, holders, no_cmd = 0, 0, {}, 0
   for bid, e in pairs(snap.panes) do
     count = count + 1
+    if e.native and e.native.record then
+      note("native resume previously reported (%s); current restore outcome unknown: %s",
+        e.native.record.trusted and "trusted at observation" or "not trusted at observation", where(bid, e))
+    end
     for k in pairs(e) do
       if type(k) == "string" and k:sub(1, 1) == "_" then err("helper field %s left in %s", k, where(bid, e)) end
     end
@@ -1662,6 +1767,8 @@ function M.publish_started(sid, bid, requested_name, budget)
           doc.saved_at = os.time()
           if os.time() >= deadline or M.server_id() ~= server then return false end
           e.cwd, e.seen, e.alive_on = leaf.cwd, os.time(), server
+          local prev = snap.panes[bid]
+          e.native = native_observation(leaf, prev and prev.kind == e.kind and prev or nil, server, e.kind)
           e._pids, e._env_hub, e._name, e._name_source = nil, nil, nil, nil
           snap.panes[bid], snap.server = e, server
           M.write_json(M.paths.snap, snap, "600")
@@ -1731,10 +1838,11 @@ end
 -- What revive would do now: { todo = { {bid, sid, entry, line} }, services = { sid... } }.
 function M.revive_plan()
   local snap = M.load_snap()
-  local live = {}
+  local live, service_conflicts = {}, {}
   local views = M.snapshot()
   local matches, parents = M.labelled_processes()
   for _, v in ipairs(views) do
+    service_conflicts[v.session_id] = native_service_conflict(v, snap.panes)
     for _, w in ipairs(v.windows) do
       for _, leaf in ipairs(M.leaves(w.layout)) do live[leaf.block_id] = { sid = v.session_id, leaf = leaf } end
     end
@@ -1745,7 +1853,9 @@ function M.revive_plan()
     local l = live[bid]
     if l then
       if e.kind == "services" then
-        if M.config.services.action and M.pane_state(l.sid, bid) == "idle" then
+        if service_conflicts[l.sid] then
+          skipped[#skipped + 1] = { bid = bid, label = e.label, reason = service_conflicts[l.sid] }
+        elseif M.config.services.action and M.pane_state(l.sid, bid) == "idle" then
           service_panes = service_panes + 1
           if not seen_sid[l.sid] then
             seen_sid[l.sid] = true
@@ -1754,14 +1864,14 @@ function M.revive_plan()
           end
         end
       elseif SHELLS[l.leaf.fg] and e.revive and #e.revive > 0 then
-        local argv, reason, label = e.revive
+        local argv, reason, label = e.revive, M.native_recovery_reason(e, l.leaf.native)
         if e.kind == "labelled" then
           label = e.label
           local config = M.config.labelled[label]
           if not config then reason = "labelled configuration removed"
           else
             argv = config.cmd
-            reason = M.labelled_running(label, matches, parents, views)
+            reason = reason or M.labelled_running(label, matches, parents, views)
           end
         end
         if reason then
@@ -1818,6 +1928,13 @@ end
 function M.revive(plan, chosen, report)
   local function start(t)
     if not chosen[t.bid] then return end
+    -- A picker can outlive a new native report or a server upgrade. Recheck before launch;
+    -- templates intentionally use start_command directly on newly created blocks.
+    local saved = M.load_snap().panes[t.bid] or t.e
+    local observation = M.native_resume(t.sid, t.bid)
+    local reason = M.native_recovery_reason(saved, observation)
+      or M.native_recovery_reason(t.e, observation)
+    if reason then report("skipped: " .. tostring(t.e.label or t.bid) .. ": " .. reason); return end
     local ok, err = M.start_command(t.sid, t.bid, t.line, t.labelled, false, AGENT_KINDS[t.e.kind])
     if not ok then
       report("skipped: " .. (t.e.session or "") .. " / " .. (t.e.window or "") .. ": " .. tostring(err))
@@ -1896,6 +2013,13 @@ end
 function M.run_services(sid)
   local action = M.config.services.action
   if not action then return nil, "no services action configured" end
+  local panes = M.load_snap().panes
+  for _, view in ipairs(M.snapshot()) do
+    if view.session_id == sid then
+      local reason = native_service_conflict(view, panes)
+      if reason then return nil, reason end
+    end
+  end
   -- the same rex binary bin/rex-agents ran (PATH here prefers the installed app's)
   local argv = { env("REX_AGENTS_REX", "rex"), "--autostart=false" }
   local pin = os.getenv("REX_AGENTS_SERVER")

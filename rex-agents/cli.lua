@@ -38,10 +38,12 @@ rex-agents: remember what runs in each Rex pane and bring it back.
   rex-agents status [--json]
   rex-agents verify [--against FILE]
 
-Rex restores sessions, tabs, splits, pane labels and cwd itself, under the same block IDs,
-but no programs. Only known programs are recorded: Claude Code (resumed by session ID, with
-the flags it was started with), Amp (resumed by thread), and configured viewers/labelled/services.
-The watcher never types. Explicit revive (without --pick) starts all eligible commands.]]
+Rex restores layouts and, on newer servers, supported programs with native resume hooks.
+Only known programs are recorded: Claude Code, Amp, and configured viewers/labelled/services.
+On native-capable servers ordinary Revive leaves Claude recovery to Rex, even when no record
+is visible. status explains native observations; an empty list is not permission to retry.
+Amp fallback and parked templates remain available. The watcher never types.
+Explicit revive (without --pick) starts all eligible commands.]]
 
 local function args()
   local raw = os.getenv("REX_AGENTS_ARGV")
@@ -107,7 +109,8 @@ local function cmd_revive(a)
   local plan = A.revive_plan()
   for _, s in ipairs(plan.skipped) do print("skipped: " .. tostring(s.label) .. ": " .. s.reason) end
   if #plan.todo == 0 and #plan.services == 0 then
-    print("Nothing to bring back: every saved pane is running or gone.")
+    print(#plan.skipped > 0 and "No eligible commands; see skipped reasons above and rex-agents status."
+      or "Nothing to bring back: every saved pane is running or gone.")
     return
   end
   if dry then
@@ -123,10 +126,14 @@ local function cmd_revive(a)
       local v = A.view(s)
       rows[#rows + 1] = "services:" .. s .. "\tservices: " .. (v and v.label or s) .. " → " .. A.config.services.action
     end
+    local header = "tab: toggle · enter: start selected (none: cancel) · esc: cancel"
+    if #plan.skipped > 0 then
+      header = header .. ("\n%d withheld; run rex-agents status for recovery details"):format(#plan.skipped)
+    end
     local sel = fzf(rows, { "--multi", "--reverse", "--with-nth=2..", "--delimiter=\t", "--bind=load:select-all",
       -- accept-non-empty still accepts the cursor row when no rows are marked.
       "--bind=enter:transform:[ \"$FZF_SELECT_COUNT\" -gt 0 ] && echo accept || echo abort",
-      "--prompt=revive> ", "--header=tab: toggle · enter: start selected (none: cancel) · esc: cancel" })
+      "--prompt=revive> ", "--header=" .. header })
     if not sel then return end
     chosen = {}
     for _, l in ipairs(sel) do chosen[l:match("^([^\t]*)")] = true end
@@ -245,7 +252,8 @@ local function cmd_status(a)
     for _, r in ipairs(st.rows) do
       rows[#rows + 1] = { session = r.session, session_id = r.session_id, window = r.window, label = r.label,
         block_id = r.block_id, kind = r.kind, hub_name = r.hub_name, env_hub = r.env_hub, state = r.state,
-        pending = r.state == "restart pending", reason = r.reason }
+        pending = r.state == "restart pending", reason = r.reason,
+        native = r.native, native_saved = r.native_saved, recovery_blocked = r.recovery_blocked }
     end
     local result = { panes = rows, saved_at = st.saved_at, watcher = st.watcher, warnings = st.warnings, resume_prompt = st.resume_prompt }
     if A.config.hub then result.hub_env = st.hub_env end
@@ -266,8 +274,14 @@ local function cmd_status(a)
   local pending, idle = 0, 0
   for _, r in ipairs(st.rows) do
     row(cut(r.session, 18), cut(r.window, 14), cut(r.label, 12), r.kind, r.hub_name or "-", r.state)
+    if r.native and r.native.state ~= "unsupported" then
+      local record = r.native.record
+      print("  native: " .. r.native.state .. (record and
+        (record.trusted and " (trusted at observation)" or " (not trusted: " .. (record.untrusted_reason or "unknown") .. ")") or ""))
+    end
+    if r.recovery_blocked then print("  " .. r.recovery_blocked) end
     if r.state == "restart pending" then pending = pending + 1 end
-    if r.state == "not running" then idle = idle + 1 end
+    if r.state == "not running" and not r.recovery_blocked then idle = idle + 1 end
   end
   print("")
   local foot = { "last save " .. ago(st.saved_at) }
@@ -276,7 +290,7 @@ local function cmd_status(a)
   print(table.concat(foot, " · "))
   if pending > 0 then
     print(pending .. " running agent(s) have no HUB_NAME yet; they get it the next time rex-agents starts them"
-      .. " (⌘⇧B after a Rex restart, or park → reopen).")
+      .. " (eligible Revive, or park → reopen). Native restart does not inject HUB_NAME or the rejoin prompt.")
   end
   if idle > 0 then print(idle .. " pane(s) are idle shells; ⌘⇧B brings them back.") end
   for _, warning in ipairs(st.warnings) do print("warning: " .. warning) end

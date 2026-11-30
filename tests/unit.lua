@@ -423,6 +423,180 @@ do
   A.exec({ "rm", "-rf", tmp })
 end
 
+-- Native observations must not turn an empty/failed read into permission to relaunch Claude.
+do
+  local saved = {}
+  for k, v in pairs(A) do saved[k] = v end
+  local tmp = assert(A.exec({ "mktemp", "-d" })).stdout:gsub("%s+$", "")
+  A.paths = { state = tmp, snap = tmp .. "/panes.json", prev = tmp .. "/prev.json", names = tmp .. "/names.json" }
+  A.config = { hub = false, labelled = {}, services = { labels = {} }, keep_missing = 100 }
+  local server, running, kind = "one", true, "claude"
+  local process = { foreground = { pid = 42, name = "claude-version" } }
+  local record = { owner = { pid = 42, name = "claude-version" }, program = "claude", reported_at = "today",
+    chosen = true, trusted = true, rule = "claude", command = { "claude", "secret-that-must-not-be-copied" } }
+  local response, failure = { records = { record } }, nil
+  A.block_call = function(_, method)
+    if method == "process" then return process end
+    return response, failure
+  end
+  local leaf = { block_id = "b", label = "worker", fg = "claude-version", pid = 42 }
+  A.snapshot = function()
+    leaf.native = A.native_resume("s", "b", process)
+    return { { session_id = "s", label = "Project", windows = { { label = "Agents", layout = leaf } } } }
+  end
+  A.classify = function() if running then return { kind = kind, fresh = { kind }, revive = { kind, "--resume", "exact-id" } } end end
+  A.server_id = function() return server end
+  A.pane_state = function() return running and "busy" or "idle" end
+  A.labelled_processes = function() return {}, {} end
+  A.labelled_warnings = function() return {} end
+  A.watcher = function() end
+  A.save()
+  check("native source does not replace legacy command", A.load_snap().panes.b.revive, { "claude", "--resume", "exact-id" })
+  check("native metadata contains no reported command", A.read_file(A.paths.snap):find("secret-that-must-not-be-copied", 1, true), nil)
+  check("native status shows live trust", A.status().rows[1].native.record.trusted, true)
+  response, failure = nil, "timeout"
+  A.save()
+  check("API failure preserves positive evidence", { A.load_snap().panes.b.native.state, A.load_snap().panes.b.native.record.owner.pid },
+    { "unavailable", 42 })
+  running, server, leaf.fg, leaf.pid = false, "two", "zsh", 99
+  process = { foreground = { pid = 99, name = "zsh" } }
+  A.save()
+  check("restored shell API failure preserves historical evidence", A.load_snap().panes.b.native.record.owner.pid, 42)
+  leaf.fg, leaf.pid = "sleep", 100
+  process = { foreground = { pid = 100, name = "sleep" } }
+  A.save()
+  check("unknown startup child does not erase historical evidence", A.load_snap().panes.b.native.record.owner.pid, 42)
+  leaf.fg, leaf.pid = "zsh", 99
+  process = { foreground = { pid = 99, name = "zsh" } }
+  response, failure = { records = {} }, nil
+  A.save()
+  check("restart empty read preserves historical evidence", A.load_snap().panes.b.native.record.owner.pid, 42)
+  check("native-owned pane excluded from revive and notice count", #A.revive_plan().todo, 0)
+  check("idle status explains native block", A.status().rows[1].recovery_blocked ~= nil, true)
+  response, failure = nil, 'method not found: "program_resume_records" (status=404 code=method_not_found)'
+  A.save()
+  check("downgrade does not silently revive native-owned pane", #A.revive_plan().todo, 0)
+  running, leaf.fg, leaf.pid = true, "claude-version", 777
+  process = { foreground = { pid = 777, name = "claude-version" } }
+  A.save(); A.save()
+  check("replacement agent drops pre-restart native evidence", A.load_snap().panes.b.native.record, nil)
+  running, server, leaf.fg, leaf.pid = false, "three", "zsh", 99
+  process = { foreground = { pid = 99, name = "zsh" } }
+  check("replacement conversation can recover on legacy server", #A.revive_plan().todo, 1)
+  -- An old snapshot has no native field. Only a definitive unsupported method permits fallback.
+  local function legacy()
+    A.write_json(A.paths.snap, { server = "one", panes = { b = {
+      kind = "claude", revive = { "claude", "--resume", "exact-id" }, alive_on = "one" } } })
+  end
+  legacy()
+  local plan = A.revive_plan()
+  check("legacy server keeps Claude recovery", #plan.todo, 1)
+  local launched = {}
+  A.start_command = function(_, _, line) launched[#launched + 1] = line; return true end
+  A.revive(plan, { b = true }, function() end)
+  check("legacy Claude executes", #launched, 1)
+  for _, case in ipairs({ "empty", "timeout", "malformed" }) do
+    response, failure = case == "empty" and { records = {} } or case == "malformed" and { records = { bogus = true } } or nil, "timeout"
+    launched = {}
+    A.revive(plan, { b = true }, function() end)
+    check("stale selection cannot bypass " .. case, #launched, 0)
+    check("ordinary picker excludes " .. case, #A.revive_plan().todo, 0)
+  end
+  A.block_call = function(_, method) if method == "process" then return process end; return response, failure end
+  running, leaf.fg, leaf.pid = true, "claude-version", 42
+  process = { foreground = { pid = 42, name = "claude-version" } }
+  for _, owner in ipairs({ { pid = 43, name = "claude-version" }, { pid = 42, name = "different" } }) do
+    record.owner = owner
+    response, failure = { records = { record } }, nil
+    legacy(); A.save()
+    check("stale PID/name does not become native evidence", A.load_snap().panes.b.native.record, nil)
+  end
+  record.owner, record.trusted = { pid = 42, name = "claude-version" }, false
+  response = { records = { record } }
+  A.save()
+  check("untrusted report is retained too", A.load_snap().panes.b.native.record.trusted, false)
+  local child, child_name = 43, "claude-child"
+  local original_exec = rex.exec
+  rex.exec = function(argv, opts)
+    if argv[1] == "ps" and argv[5] == "comm=" then return { ok = true, stdout = child_name .. "\n" } end
+    return original_exec(argv, opts)
+  end
+  A.argv = function() return { "claude" } end
+  A.claude_child = function() return child end
+  record.owner = { pid = 43, name = "claude-child" }
+  legacy(); A.save()
+  check("relaunched child native report is observed", A.load_snap().panes.b.native.record ~= nil, true)
+  response = nil
+  A.save()
+  check("child evidence survives API failure on same foreground", A.load_snap().panes.b.native.record ~= nil, true)
+  for _, mismatch in ipairs({ "pid", "name" }) do
+    child, child_name = mismatch == "pid" and 44 or 43, mismatch == "name" and "other" or "claude-child"
+    response = { records = { record } }
+    legacy(); A.save()
+    check("unrelated child report rejected: " .. mismatch, A.load_snap().panes.b.native.record, nil)
+  end
+  rex.exec, A.argv, A.claude_child = original_exec, saved.argv, saved.claude_child
+  record.owner = { pid = 42, name = "claude-version" }
+  A.save()
+  running, leaf.fg, leaf.pid, response = false, "zsh", 99, { records = {} }
+  A.save()
+  check("observed exit clears native evidence with entry", A.load_snap().panes.b, nil)
+  running, kind, leaf.fg, leaf.pid = true, "amp", "amp", 52
+  A.save()
+  running, server, leaf.fg = false, "three", "zsh"
+  plan = A.revive_plan()
+  check("Amp without reporting remains eligible", #plan.todo, 1)
+  launched = {}
+  A.revive(plan, { b = true }, function() end)
+  check("Amp fallback executes", #launched, 1)
+  -- A native service in one pane must veto the whole-session action, not just its own row.
+  A.config.services = { action = "test_services", labels = { worker = true, sibling = true } }
+  local snapshot = A.snapshot
+  A.snapshot = function()
+    return { { session_id = "s", windows = { { layout = { before = {
+      block_id = "b", label = "worker", native = { state = "reported", record = record } },
+      after = { block_id = "idle", label = "sibling", fg = "zsh" } } } } } }
+  end
+  A.write_json(A.paths.snap, { panes = { idle = { kind = "services" } } })
+  plan = A.revive_plan()
+  check("native service blocks idle sibling and notice count", { #plan.services, plan.service_panes, #plan.skipped }, { 0, 0, 1 })
+  local result, reason = A.run_services("s")
+  check("service execution rechecks native conflict", { result == nil, reason:find("session-wide services blocked", 1, true) ~= nil },
+    { true, true })
+  A.snapshot = snapshot
+  running, kind, server, leaf.fg, leaf.pid = true, "services", "service-old", "claude-version", 42
+  process, response = { foreground = { pid = 42, name = "claude-version" } }, { records = { record } }
+  A.save()
+  server, leaf.fg, leaf.pid, response = "service-new", "zsh", 99, { records = {} }
+  A.save(); A.save()
+  check("repeated service saves cannot erase pre-restart native evidence", #A.revive_plan().services, 0)
+  check("native evidence retains its observation server", A.load_snap().panes.b.native.observed_on, "service-old")
+  leaf.fg, leaf.pid = "sleep", 100
+  A.save()
+  check("service startup child does not erase historical evidence", A.load_snap().panes.b.native.record.owner.pid, 42)
+  -- Publication must not carry another kind's ownership, even with matching process identity.
+  A.config.hub = true
+  kind, leaf.fg, leaf.pid = "amp", "amp", 777
+  process, response = { foreground = { pid = 777, name = "amp" } }, { records = {} }
+  A.prefetch = function() end
+  A.raw_view = function() return { label = "Project", windows = {} } end
+  A.classify = function() return { kind = kind, revive = { kind }, _pids = { 777 } } end
+  local original_block = rex.block
+  rex.block = { call = function(_, method) if method == "process" then return process end; return {} end }
+  A.write_json(A.paths.snap, { panes = { b = { kind = "claude", alive_on = server,
+    native = { record = record, observed_on = server, observed_process = { pid = 777, name = "amp" } } } } })
+  check("replacement publication succeeds", A.publish_started("s", "b", "replacement"), nil)
+  check("published Amp does not inherit native Claude evidence", A.load_snap().panes.b.native.record, nil)
+  rex.block = original_block
+  A.config.hub = false
+  legacy()
+  A.block_call = function() error("disconnected") end
+  check("throwing API cannot enable Claude recovery", #A.revive_plan().todo, 0)
+  A.exec({ "rm", "-rf", tmp })
+  for k in pairs(A) do A[k] = nil end
+  for k, v in pairs(saved) do A[k] = v end
+end
+
 -- Selection is an allowlist, never an implicit "all"; order is independent of picker order.
 do
   local plan = { todo = {
@@ -438,6 +612,9 @@ do
   check("native service group", { items[4].id, items[4].title, items[4].detail },
     { "services:s", "App › services (whole session)", "service" })
   local start, services, calls = A.start_command, A.run_services, {}
+  local native, load_snap = A.native_resume, A.load_snap
+  A.native_resume = function() return { state = "unsupported" } end
+  A.load_snap = function() return { panes = {} } end
   A.start_command = function(_, bid) calls[#calls + 1] = bid; return true end
   A.run_services = function(sid) calls[#calls + 1] = "services:" .. sid; return "ok" end
   A.revive(plan, A.revive_selection(plan, "a,services:s,l,unknown"), function() end)
@@ -448,6 +625,7 @@ do
   A.revive(plan, A.revive_selection(plan, "unknown"), function() end)
   check("unknown only does nothing", calls, {})
   A.start_command, A.run_services = start, services
+  A.native_resume, A.load_snap = native, load_snap
   check("agent command with env", A.agent_command("HUB_NAME=worker /tmp/bin/claude --model sonnet"), true)
   check("viewer is not an agent command", A.agent_command("tail claude"), false)
   check("agent program by path", A.agent_program("/Users/x/.amp/bin/amp"), true)
@@ -500,6 +678,18 @@ do
   actions.revive_agents(ctx)
   check("native selection runs noninteractive CLI", panes[1], { "/test/rex-agents", "revive", "--only", "b", "--linger" })
   check("native revive never waits for a full save", saves, 0)
+  local eligible_plan = A.revive_plan
+  A.revive_plan = function()
+    local plan = eligible_plan()
+    plan.skipped = { { bid = "withheld", reason = "native recovery unresolved" } }
+    return plan
+  end
+  answers, asked = { {} }, {}
+  actions.revive_agents(ctx)
+  check("mixed picker explains withheld panes", asked[1].title,
+    "Bring back saved programs (1 withheld; see rex-agents status)")
+  check("withheld pane cannot be selected", #asked[1].items, 1)
+  A.revive_plan = eligible_plan
   answers = { "demo", "fresh" }
   actions.open_project(ctx)
   check("fresh mode passed to CLI", panes[2], { "/test/rex-agents", "template-open", "demo", "--linger", "--fresh" })
