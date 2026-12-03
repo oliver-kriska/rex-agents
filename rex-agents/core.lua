@@ -54,6 +54,9 @@ local function default_config()
     keep_missing = 7 * 86400,
     -- after a server restart, one macOS notification saying how many panes revive can bring back
     notify = true,
+    -- Revive restarts Claude in a pane last seen running on a server without native resume
+    -- (preview.24 or older): that server recorded nothing, so a newer server has nothing to restore
+    revive_pre_native_claude = true,
   }
 end
 
@@ -91,6 +94,10 @@ local function build_config(text)
       end
       if extra.keep_missing then config.keep_missing = extra.keep_missing end
       if extra.notify ~= nil then config.notify = extra.notify end
+      if extra.revive_pre_native_claude ~= nil then
+        assert(type(extra.revive_pre_native_claude) == "boolean", "revive_pre_native_claude must be true or false")
+        config.revive_pre_native_claude = extra.revive_pre_native_claude
+      end
       config.hub = extra.hub == true
       config.hub_env = extra.hub_env == true
       if extra.resume_prompt ~= nil then
@@ -476,9 +483,24 @@ local function leaf_native(sid, leaf)
   return leaf.native
 end
 
+-- What the server a program last ran on (its alive_on) answered about native resume. KIND is set
+-- only while the program runs. "unsupported" means that server could not record the program, so
+-- no later server can restore it natively. A failed read while it runs keeps that server's earlier
+-- answer. Saves from before alive_state existed hold the same answer in state when the entry was
+-- written under alive_on (SNAP_SERVER is the server the previous save was taken under).
+local function alive_native_state(current, previous, server, kind, snap_server)
+  local before = previous and previous.native
+  local known = before and before.alive_state
+  if known == nil and before and previous.alive_on ~= nil and previous.alive_on == snap_server then known = before.state end
+  if not kind then return known end
+  if current.state ~= "unavailable" then return current.state end
+  if previous and previous.alive_on == server and known ~= nil then return known end
+  return current.state
+end
+
 -- Only process-based classification proves a replacement program. Label-based service
 -- entries and unknown foreground children may still be running shell startup code.
-local function native_observation(current, leaf, previous, server, kind)
+local function native_observation(current, leaf, previous, server, kind, snap_server)
   local record = current.record
   local old = previous and previous.native and previous.native.record
   local observed_on = record and server
@@ -490,7 +512,17 @@ local function native_observation(current, leaf, previous, server, kind)
     or (old_server == server and old_process.pid == leaf.pid and old_process.name == leaf.fg)) then
     record, observed_on, observed_process = old, old_server, old_process
   end
-  return { state = current.state, record = record, observed_on = observed_on, observed_process = observed_process }
+  return { state = current.state, record = record, observed_on = observed_on, observed_process = observed_process,
+    alive_state = alive_native_state(current, previous, server, kind, snap_server) }
+end
+
+-- A Claude pane whose program last ran on a server without program_resume_records (preview.24 or
+-- older) has no record that any later server could restore. After such an upgrade ordinary Revive
+-- may bring it back, but only once this server answers with an empty list for the pane.
+function M.pre_native_claude(entry, observation)
+  return M.config.revive_pre_native_claude ~= false and entry.kind == "claude"
+    and observation ~= nil and observation.state == "no_record"
+    and type(entry.native) == "table" and entry.native.alive_state == "unsupported"
 end
 
 function M.native_recovery_reason(entry, observation)
@@ -498,7 +530,8 @@ function M.native_recovery_reason(entry, observation)
     return "native resume was reported; restore outcome is unknown, ordinary Revive is disabled",
       "Native resume reported; outcome unknown"
   end
-  if entry.kind == "claude" and (not observation or observation.state ~= "unsupported") then
+  if entry.kind == "claude" and (not observation or observation.state ~= "unsupported")
+    and not M.pre_native_claude(entry, observation) then
     return "native Claude recovery is unresolved; ordinary Revive is disabled (see status)",
       "Rex handles Claude recovery"
   end
@@ -1349,7 +1382,8 @@ function M.save()
         local prev = old.panes[bid]
         if e and e._pids then pids[bid], e._pids = e._pids, nil end
         if e then
-          e.native = native_observation(leaf_native(v.session_id, leaf), leaf, prev and prev.kind == e.kind and prev or nil, server, e.kind)
+          e.native = native_observation(leaf_native(v.session_id, leaf), leaf, prev and prev.kind == e.kind and prev or nil,
+            server, e.kind, old.server)
           e.session_id, e.session, e.window = v.session_id, v.label, w.label
           e.label, e.cwd, e.seen, e.alive_on = leaf.label, leaf.cwd, now, server
           panes[bid] = e
@@ -1357,7 +1391,7 @@ function M.save()
           -- Forget it only if it ran under THIS server and has since exited: you closed it yourself.
           -- Anything else (server restarted, not revived yet) stays until it is brought back.
           if not M.same_server(prev.alive_on, server, legacy) then
-            prev.native = native_observation(leaf_native(v.session_id, leaf), leaf, prev, server)
+            prev.native = native_observation(leaf_native(v.session_id, leaf), leaf, prev, server, nil, old.server)
             panes[bid] = prev
           end
         end
@@ -1487,9 +1521,10 @@ function M.status()
           local native = leaf_native(v.session_id, leaf)
           local blocked = pane == "idle" and ((e.kind == "services" and service_conflict)
             or M.native_recovery_reason(saved or e, native)) or nil
+          local pre_native = pane == "idle" and not blocked and M.pre_native_claude(saved or e, native) or nil
           rows[#rows + 1] = { session = v.label, session_id = v.session_id, window = w.label, label = leaf.label,
             block_id = bid, kind = e.kind, hub_name = hub, env_hub = env_hub, state = state, reason = reason,
-            native = native, native_saved = saved and saved.native, recovery_blocked = blocked,
+            native = native, native_saved = saved and saved.native, recovery_blocked = blocked, pre_native = pre_native,
             resume_command = blocked and M.manual_command(saved or e) or nil }
         end
       end
@@ -1781,7 +1816,7 @@ function M.publish_started(sid, bid, requested_name, budget)
           if os.time() >= deadline or M.server_id() ~= server then return false end
           e.cwd, e.seen, e.alive_on = leaf.cwd, os.time(), server
           local prev = snap.panes[bid]
-          e.native = native_observation(native, leaf, prev and prev.kind == e.kind and prev or nil, server, e.kind)
+          e.native = native_observation(native, leaf, prev and prev.kind == e.kind and prev or nil, server, e.kind, snap.server)
           e._pids, e._env_hub, e._name, e._name_source = nil, nil, nil, nil
           snap.panes[bid], snap.server = e, server
           M.write_json(M.paths.snap, snap, "600")

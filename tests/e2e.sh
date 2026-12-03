@@ -10,6 +10,7 @@
 # HUB_NAME names (chosen once, kept across restart/revive/park, made unique on template-open).
 # Usage: tests/e2e.sh            (needs cc, jq, python3 and fzf)
 #        REX_BIN=/path/to/rex tests/e2e.sh   (test another Rex version)
+#        REX_BIN=legacy-rex REX_UPGRADE_BIN=native-rex tests/e2e.sh   (also upgrade the server at the end)
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -1026,6 +1027,54 @@ done
 kill -0 "$WATCH_PID" || fail "watcher restarted or exited"
 stop_watch
 ok "watcher reload: same PID, changed classification, bad config retained/warned once, repair applied; CLI stays strict"
+
+# ---- upgrade from a server without native resume (REX_UPGRADE_BIN=preview.25 or newer, with a
+# legacy REX_BIN): the old server recorded nothing for Claude, so Revive brings it back on the new
+# server. A native-to-native restart afterwards keeps it withheld. Separate state dir.
+if [ -n "${REX_UPGRADE_BIN:-}" ]; then
+  mkdir "$T/up-state"
+  UP="$T/up-state/panes.json"
+  ura() { REX_AGENTS_STATE="$T/up-state" "$RA" "$@"; }
+  cl_field() { jq -r --arg f "$1" '[.panes[] | select(.label == "cl")][0] | getpath($f | split("."))' "$UP"; }
+  cl_status() { ura status --json | jq -r --arg f "$1" '[.panes[] | select(.label == "cl")][0] | getpath($f | split(".")) | tostring'; }
+  wait_idle() {
+    i=0; until [ "$(cl_status state)" = "not running" ]; do
+      i=$((i + 1)); [ $i -lt 100 ] || { ura status; fail "upgrade: cl did not come back as an idle shell"; }; sleep 0.2
+    done
+  }
+  cat >"$T/upgrade.lua" <<EOF
+assert(rex.call("session.create", { label = "Upgrade", initial_windows = {
+  { window_label = "U", layout = { block = { flavor = "com.superlogical.terminal.shell", label = "cl",
+    options = { cwd = "$T/w/plain", initial_input = "claude\r" } } } } } }))
+EOF
+  rx 'do' "$T/upgrade.lua" >/dev/null
+  wait_for Upgrade cl "^session "
+  ura save >/dev/null
+  [ "$(cl_field native.alive_state)" = unsupported ] || { cat "$UP"; fail "upgrade: legacy server saved as unsupported"; }
+  stop_server
+  REX=$REX_UPGRADE_BIN
+  ln -sf "$REX" "$T/bin/rex" # bin/rex-agents reaches the server through this client
+  start_server
+  echo "# upgraded to $("$REX" version | head -1)"
+  wait_idle
+  ura save >/dev/null
+  [ "$(cl_field native.alive_state)/$(cl_field native.state)" = unsupported/no_record ] || { cat "$UP"; fail "upgrade: evidence kept across the upgrade"; }
+  [ "$(cl_status pre_native)/$(cl_status recovery_blocked)" = true/null ] || { ura status; fail "upgrade: status marks the pane eligible"; }
+  ura status | grep -q "last ran on a Rex server without native resume" || fail "upgrade: text status explains it"
+  ura revive --only "$(bid_of Upgrade cl)" >"$T/up-revive.txt"
+  [ "$(grep -c '^started:' "$T/up-revive.txt")" = 1 ] || { cat "$T/up-revive.txt"; fail "upgrade: Revive starts Claude"; }
+  wait_for Upgrade cl "argv: .*\[--resume\]"
+  ura save >/dev/null
+  [ "$(cl_field native.alive_state)" = no_record ] || { cat "$UP"; fail "upgrade: running on the new server replaces the evidence"; }
+  stop_server
+  start_server
+  wait_idle
+  ura save >/dev/null
+  ura revive --only "$(bid_of Upgrade cl)" >"$T/up-revive2.txt"
+  ! grep -q '^started:' "$T/up-revive2.txt" || { cat "$T/up-revive2.txt"; fail "upgrade: native-to-native restart must withhold Claude"; }
+  grep -q "run it yourself: " "$T/up-revive2.txt" || { cat "$T/up-revive2.txt"; fail "upgrade: withheld pane prints its command"; }
+  ok "upgrade from a server without native resume: Claude revived once; native restart withholds it"
+fi
 
 "$REX" --autostart=false -S "$URL" 'do' "$ROOT/tests/unit.lua" >"$T/unit.txt" || { cat "$T/unit.txt"; fail "unit tests"; }
 tail -1 "$T/unit.txt"

@@ -626,6 +626,99 @@ do
   for k, v in pairs(saved) do A[k] = v end
 end
 
+-- A Claude pane last seen running on a server without program_resume_records (preview.24 or older)
+-- has no record any later server could restore. After an upgrade Revive may bring it back, but
+-- only once the new server reads an empty list for the pane and nothing was ever reported.
+do
+  local saved = {}
+  for k, v in pairs(A) do saved[k] = v end
+  local tmp = assert(A.exec({ "mktemp", "-d" })).stdout:gsub("%s+$", "")
+  A.paths = { state = tmp, snap = tmp .. "/panes.json", prev = tmp .. "/prev.json", names = tmp .. "/names.json" }
+  A.config = { hub = false, labelled = {}, services = { labels = {} }, keep_missing = 100 }
+  local unsupported = 'method not found: "program_resume_records" (status=404 code=method_not_found)'
+  local server, running, response, failure = "old", true, nil, unsupported
+  local process = { foreground = { pid = 42, name = "claude" } }
+  A.block_call = function(_, method)
+    if method == "process" then return process end
+    return response, failure
+  end
+  local leaf = { block_id = "b", label = "worker", fg = "claude", pid = 42 }
+  A.snapshot = function()
+    leaf.native, leaf.process = nil, process
+    return { { session_id = "s", label = "Project", windows = { { label = "Agents", layout = leaf } } } }
+  end
+  A.classify = function()
+    if running then return { kind = "claude", fresh = { "claude" }, revive = { "claude", "--resume", "exact-id" } } end
+  end
+  A.server_id = function() return server end
+  A.pane_state = function() return running and "busy" or "idle" end
+  A.labelled_processes = function() return {}, {} end
+  A.labelled_warnings = function() return {} end
+  A.watcher = function() end
+  local launched = {}
+  A.start_command = function(_, _, line) launched[#launched + 1] = line; return true end
+  local function run_on(name, r, f)
+    running, server, leaf.fg, leaf.pid, response, failure = true, name, "claude", 42, r, f
+    process = { foreground = { pid = 42, name = "claude" } }
+  end
+  local function idle_on(name, r, f)
+    running, server, leaf.fg, leaf.pid, response, failure = false, name, "zsh", 99, r, f
+    process = { foreground = { pid = 99, name = "zsh" } }
+  end
+  local function alive_state() return A.load_snap().panes.b.native.alive_state end
+
+  run_on("old", nil, unsupported); A.save()
+  check("running agent records its server's native support", alive_state(), "unsupported")
+  failure = "timeout"; A.save()
+  check("failed read while running keeps that server's answer", alive_state(), "unsupported")
+  idle_on("new", { records = {} }, nil); A.save(); A.save()
+  check("idle saves under a newer server keep where the agent last ran", alive_state(), "unsupported")
+  check("current observation is still the new server's", A.load_snap().panes.b.native.state, "no_record")
+  local plan = A.revive_plan()
+  check("Claude from a pre-native server is eligible after upgrade", { #plan.todo, #plan.skipped }, { 1, 0 })
+  local row = A.status().rows[1]
+  check("status does not withhold it and says why", { row.recovery_blocked, row.pre_native, row.resume_command }, { nil, true, nil })
+  launched = {}
+  A.revive(plan, { b = true }, function() end)
+  check("pre-native Claude executes", #launched, 1)
+
+  response, failure = nil, "timeout"
+  check("unreadable records still withhold it", #A.revive_plan().todo, 0)
+  launched = {}
+  A.revive(plan, { b = true }, function() end)
+  check("stale selection rechecks an unreadable list", #launched, 0)
+  check("a current report still withholds it", A.native_recovery_reason(A.load_snap().panes.b,
+    { state = "reported", record = { owner = { pid = 99, name = "zsh" } } }) ~= nil, true)
+
+  response, failure = { records = {} }, nil
+  A.config.revive_pre_native_claude = false
+  check("revive_pre_native_claude = false withholds it", #A.revive_plan().todo, 0)
+  check("disabled fallback prints the command instead", A.status().rows[1].resume_command, "claude --resume exact-id")
+  A.config.revive_pre_native_claude = nil
+
+  -- An agent that last ran on a native server stays Rex's, even if the next read is empty.
+  run_on("new", { records = {} }, nil); A.save()
+  check("agent on a native server records it", alive_state(), "no_record")
+  idle_on("newer", { records = {} }, nil); A.save()
+  check("native-to-native restart keeps Claude withheld", #A.revive_plan().todo, 0)
+
+  -- A v0.3.0 save has no alive_state; state is that server's answer if written under alive_on.
+  A.write_json(A.paths.snap, { server = "old", panes = { b = { kind = "claude", revive = { "claude", "--resume", "exact-id" },
+    alive_on = "old", native = { state = "unsupported" } } } })
+  idle_on("new", { records = {} }, nil); A.save()
+  check("first save after upgrade migrates a v0.3.0 entry", alive_state(), "unsupported")
+  check("migrated entry is eligible", #A.revive_plan().todo, 1)
+  -- Once a v0.3.0 save under the new server overwrote state, the evidence is gone.
+  A.write_json(A.paths.snap, { server = "new", panes = { b = { kind = "claude", revive = { "claude", "--resume", "exact-id" },
+    alive_on = "old", native = { state = "no_record" } } } })
+  A.save()
+  check("overwritten v0.3.0 evidence is not guessed", { alive_state(), #A.revive_plan().todo }, { nil, 0 })
+
+  A.exec({ "rm", "-rf", tmp })
+  for k in pairs(A) do A[k] = nil end
+  for k, v in pairs(saved) do A[k] = v end
+end
+
 -- Selection is an allowlist, never an implicit "all"; order is independent of picker order.
 do
   local plan = { todo = {

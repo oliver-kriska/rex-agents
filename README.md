@@ -36,6 +36,8 @@ On native-capable Rex servers, **Claude restart recovery belongs to Rex**. Confi
 
 An empty record list does **not** prove that a hook is missing or that native startup finished. Rex can also return an empty list after declining a restore. Ordinary Revive therefore excludes Claude on native-capable servers, including no-hook Claude; `--only` cannot override this. Previously native-reporting panes remain excluded after a server downgrade. There is no timed or force-rescue option: during slow shell startup, recovery commands can otherwise land in the native-restored agent's input box.
 
+One case is different: an upgrade from a server without native resume (preview.24 or older). That server recorded nothing for its Claude panes, so the new server has nothing to restore. Revive brings back Claude panes last seen running there, once the new server reads an empty record list for the pane; `status` marks them "last ran on a Rex server without native resume". An unreadable list or any reported record still withholds the pane. Set `revive_pre_native_claude = false` to withhold these as well.
+
 If Claude does not return, `rex-agents status` and `rex-agents revive` print the saved command for each withheld pane (`run it yourself: cd … && claude --resume …`); paste it into the pane if you want that conversation back. They never type it. Also check Rex's resume configuration and server logs. For deliberate reopening, use a template saved while the conversation was running. Do not assume a post-restart empty shell still contains enough information to capture that conversation into a new template. Amp's non-reporting configuration continues to use explicit Revive.
 
 An observed native report also excludes configured viewers or labelled programs from Revive. If a configured service pane reports native recovery, the extension blocks the whole session's services action, because that action may touch other panes too.
@@ -231,6 +233,7 @@ Config edits apply on the watcher's next save and the next palette action, witho
 | `resume_prompt` | `nil` (off) | With hub enabled, send one initial prompt on eligible Claude conversation restores. Costs one turn per restored session; [temporary waiter workaround](docs/names-json.md#optional-resume-prompt). |
 | `notify` | `true` | Restart notification; `false` disables it. |
 | `keep_missing` | `604800` | Seconds to retain missing panes (one week). |
+| `revive_pre_native_claude` | `true` | After an upgrade from a server without native resume, Revive brings back Claude panes last seen running there. `false` leaves them withheld with a printed command. |
 | `shells` | `{"zsh","-zsh","bash","-bash","sh","fish","login"}` | Add foreground names treated as shells. |
 | `viewers` | `{}` | Basenames restarted with saved arguments. |
 | `labelled` | `{}` | Label → entry below. |

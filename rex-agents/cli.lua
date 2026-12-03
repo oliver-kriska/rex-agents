@@ -42,6 +42,8 @@ Rex restores layouts and, on newer servers, supported programs with native resum
 Only known programs are recorded: Claude Code, Amp, and configured viewers/labelled/services.
 On native-capable servers ordinary Revive leaves Claude recovery to Rex, even when no record
 is visible. status explains native observations; an empty list is not permission to retry.
+Exception: Claude last seen on a server without native resume (an upgrade from preview.24 or
+older) had no record to restore, so Revive brings it back (revive_pre_native_claude = false stops it).
 Amp fallback and parked templates remain available. The watcher never types.
 Explicit revive (without --pick) starts all eligible commands.]]
 
@@ -259,7 +261,7 @@ local function cmd_status(a)
         block_id = r.block_id, kind = r.kind, hub_name = r.hub_name, env_hub = r.env_hub, state = r.state,
         pending = r.state == "restart pending", reason = r.reason,
         native = r.native, native_saved = r.native_saved, recovery_blocked = r.recovery_blocked,
-        resume_command = r.resume_command }
+        pre_native = r.pre_native, resume_command = r.resume_command }
     end
     local result = { panes = rows, saved_at = st.saved_at, watcher = st.watcher, warnings = st.warnings, resume_prompt = st.resume_prompt }
     if A.config.hub then result.hub_env = st.hub_env end
@@ -286,6 +288,7 @@ local function cmd_status(a)
         (record.trusted and " (trusted at observation)" or " (not trusted: " .. (record.untrusted_reason or "unknown") .. ")") or ""))
     end
     if r.recovery_blocked then print("  " .. r.recovery_blocked) end
+    if r.pre_native then print("  last ran on a Rex server without native resume; Revive can bring it back") end
     if r.resume_command then print("  run it yourself: " .. r.resume_command) end
     if r.state == "restart pending" then pending = pending + 1 end
     if r.state == "not running" and not r.recovery_blocked then idle = idle + 1 end

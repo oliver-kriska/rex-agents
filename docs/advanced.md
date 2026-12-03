@@ -140,7 +140,7 @@ Report agent and Rex versions when recognition breaks. Do not post complete stat
 
 The watcher saves at startup, every 120 s and 20 s after the first process/block/session event in a burst. Later events do not reset that timer. `procargs.js` reads exact argv through macOS sysctl using osascript's JavaScript bridge. Only the relaunch-flags variable and, when enabled, `HUB_NAME` are read from process environments.
 
-`panes.json` maps block IDs to commands and server instance IDs. Saves are skipped with no visible sessions or if Rex restarts during a scan. An idle shell drops its saved entry only if it ran on the current server; entries survive restarts. Missing panes remain for `keep_missing` seconds.
+`panes.json` maps block IDs to commands and server instance IDs. Saves are skipped with no visible sessions or if Rex restarts during a scan. An idle shell drops its saved entry only if it ran on the current server; entries survive restarts. Missing panes remain for `keep_missing` seconds. Each entry's `native.state` is the current server's answer for the pane; `native.alive_state` is the answer of the server it last ran on (`alive_on`), kept unchanged across later servers. Only `alive_state = "unsupported"` lets Revive restart Claude on a native-capable server.
 
 | Location | Purpose |
 | --- | --- |

@@ -51,4 +51,9 @@ return {
   -- After a Rex server restart the watcher shows one macOS notification saying how many panes
   -- ⌘⇧B can bring back (default on). It never types into panes.
   -- notify = false,
+
+  -- After an upgrade from a Rex server without native resume (preview.24 or older), Revive brings
+  -- back Claude panes last seen running there: that server recorded nothing for Rex to restore.
+  -- false keeps them withheld and prints their command instead (default true).
+  -- revive_pre_native_claude = false,
 }
