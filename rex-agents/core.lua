@@ -57,6 +57,8 @@ local function default_config()
     -- Revive restarts Claude in a pane last seen running on a server without native resume
     -- (preview.24 or older): that server recorded nothing, so a newer server has nothing to restore
     revive_pre_native_claude = true,
+    -- record and revive the Antigravity CLI (agy) like Amp: its open conversation, then --conversation ID
+    agy = true,
   }
 end
 
@@ -97,6 +99,10 @@ local function build_config(text)
       if extra.revive_pre_native_claude ~= nil then
         assert(type(extra.revive_pre_native_claude) == "boolean", "revive_pre_native_claude must be true or false")
         config.revive_pre_native_claude = extra.revive_pre_native_claude
+      end
+      if extra.agy ~= nil then
+        assert(type(extra.agy) == "boolean", "agy must be true or false")
+        config.agy = extra.agy
       end
       config.hub = extra.hub == true
       config.hub_env = extra.hub_env == true
@@ -1050,6 +1056,94 @@ local function amp_entry(pid, argv)
     note = (not t) and "thread not found, starts a new one" or nil }
 end
 
+-- ---- Antigravity CLI (agy) -------------------------------------------------------------------
+
+-- agy parses flags like Go's flag package: one or two dashes, a value after "=" or as the next word.
+local AGY_VALUE = set_of({ "add-dir", "agent", "effort", "log-file", "mode", "model", "project", "settings",
+  "input-format", "output-format", "json-schema", "print-timeout" })
+-- the conversation (Revive adds it back), the first prompt, and a new project on every launch
+local AGY_DROP_VALUE = set_of({ "conversation", "r", "resume", "i", "prompt-interactive" })
+local AGY_DROP = set_of({ "c", "continue", "new-project" })
+local AGY_PRINT = set_of({ "p", "print", "prompt" })
+local AGY_SUBCOMMANDS = set_of({ "acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp",
+  "mic-serve", "models", "plugin", "plugins", "remote-control", "update", "usage" })
+local UUID = "%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x"
+
+-- The flags to start agy with again, or nil for print mode or a subcommand (not a conversation).
+function M.agy_flags(args)
+  local out, i, n = {}, 1, #args
+  while i <= n do
+    local a = args[i]
+    if a == "--" then break end
+    local name = a:match("^%-%-?([^=]+)")
+    if not name then
+      if AGY_SUBCOMMANDS[a] then return nil end
+      break -- flags end at the first other word: a prompt, dropped with the rest
+    end
+    local has_eq = a:find("=", 1, true) ~= nil
+    if AGY_PRINT[name] then
+      if not a:match("=false$") then return nil end
+      i = i + 1
+    elseif AGY_DROP_VALUE[name] then
+      i = i + (has_eq and 1 or 2)
+    elseif AGY_DROP[name] then
+      i = i + 1
+    elseif AGY_VALUE[name] and not has_eq then
+      out[#out + 1] = a
+      if args[i + 1] then out[#out + 1] = args[i + 1] end
+      i = i + 2
+    else
+      out[#out + 1] = a
+      i = i + 1
+    end
+  end
+  return M.dedupe_flags(out)
+end
+
+-- The conversation a running agy has open: its brain/<id> folder (the newest if several are
+-- open), else the one it was started with.
+function M.agy_conversation(pid, argv)
+  local r = M.exec({ "lsof", "-p", tostring(pid), "-Fn" })
+  local dirs, ids = {}, {}
+  if r and r.stdout then
+    for line in r.stdout:gmatch("[^\n]+") do
+      local dir, id = line:match("^n(.*/brain/(" .. UUID .. "))$")
+      if not dir then dir, id = line:match("^n(.*/brain/(" .. UUID .. "))/") end
+      if dir and not ids[dir] then
+        ids[dir] = id
+        dirs[#dirs + 1] = dir
+      end
+    end
+  end
+  if #dirs == 1 then return ids[dirs[1]] end
+  if #dirs > 1 then
+    local st = M.exec(concat({ "stat", "-f", "%m %N" }, dirs))
+    local best, best_t = nil, -1
+    for line in ((st and st.stdout) or ""):gmatch("[^\n]+") do
+      local t, p = line:match("^(%d+) (.*)$")
+      if t and ids[p] and tonumber(t) > best_t then best, best_t = ids[p], tonumber(t) end
+    end
+    return best or ids[dirs[#dirs]]
+  end
+  for i = 2, #argv do
+    local name, v = argv[i]:match("^%-%-?([^=]+)=(.*)$")
+    if not name then name, v = argv[i]:match("^%-%-?(.+)$"), argv[i + 1] end
+    if (name == "conversation" or name == "r" or name == "resume") and v and v:match("^" .. UUID .. "$") then
+      return v
+    end
+  end
+  return nil
+end
+
+local function agy_entry(pid, argv)
+  local flags = M.agy_flags(slice(argv, 2))
+  if not flags then return nil end
+  local id = M.agy_conversation(pid, argv)
+  local fresh = concat({ "agy" }, flags)
+  return { kind = "agy", fresh = fresh, revive = id and concat(fresh, { "--conversation", id }) or fresh,
+    note = (not id) and "conversation not found, starts a new one" or nil }
+end
+
 -- ---- classify a pane -------------------------------------------------------------------------
 
 -- What to retype in this pane, or nil for a shell / an unknown program.
@@ -1068,7 +1162,9 @@ function M.classify(leaf)
   if not argv then return nil end
   local prog = basename(argv[1])
   local e
-  if prog == "claude" then e = claude_entry(pid, argv) elseif prog == "amp" then e = amp_entry(pid, argv) end
+  if prog == "claude" then e = claude_entry(pid, argv)
+  elseif prog == "amp" then e = amp_entry(pid, argv)
+  elseif prog == "agy" and M.config.agy then e = agy_entry(pid, argv) end
   if e then
     if M.config.hub then e._env_hub = M.proc_env(pid, "HUB_NAME") end
     e._pids = { tonumber(pid), e._child } -- the agent's processes, for names.json
@@ -1093,9 +1189,9 @@ end
 --   3. <session>-<kind>-<last 6 characters of the block ID>
 -- Names must be unique among live panes; a taken one is tried again with the session name in front.
 
-local AGENT_KINDS = set_of({ "claude", "amp", "amp-runner" })
+local AGENT_KINDS = set_of({ "claude", "amp", "amp-runner", "agy" })
 M.AGENT_KINDS = AGENT_KINDS
-local GENERIC_LABELS = set_of({ "shell", "terminal", "claude", "amp" })
+local GENERIC_LABELS = set_of({ "shell", "terminal", "claude", "amp", "agy" })
 
 -- The hub's rule: a letter or digit, then letters, digits, ".", "_" or "-"; at most 64.
 function M.hub_valid(s)
@@ -1760,10 +1856,10 @@ function M.wait_ready(label)
   return label .. ": readiness timed out waiting for " .. (path or "running check") .. "; continuing"
 end
 
--- A program name or path that runs Claude Code or Amp.
+-- A program name or path that runs Claude Code, Amp or the Antigravity CLI.
 function M.agent_program(name)
   name = name and basename(name)
-  return name == "claude" or name == "amp"
+  return name == "claude" or name == "amp" or (name == "agy" and M.config.agy == true)
 end
 
 -- Template/pending commands may prefix the executable with environment assignments.

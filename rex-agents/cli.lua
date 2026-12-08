@@ -39,12 +39,13 @@ rex-agents: remember what runs in each Rex pane and bring it back.
   rex-agents verify [--against FILE]
 
 Rex restores layouts and, on newer servers, supported programs with native resume hooks.
-Only known programs are recorded: Claude Code, Amp, and configured viewers/labelled/services.
+Only known programs are recorded: Claude Code, Amp, the Antigravity CLI (agy), and configured
+viewers/labelled/services.
 On native-capable servers ordinary Revive leaves Claude recovery to Rex, even when no record
 is visible. status explains native observations; an empty list is not permission to retry.
 Exception: Claude last seen on a server without native resume (an upgrade from preview.24 or
 older) had no record to restore, so Revive brings it back (revive_pre_native_claude = false stops it).
-Amp fallback and parked templates remain available. The watcher never types.
+Amp and agy fallback and parked templates remain available. The watcher never types.
 Explicit revive (without --pick) starts all eligible commands.]]
 
 local function args()

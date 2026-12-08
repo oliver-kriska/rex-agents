@@ -56,4 +56,6 @@ return {
   -- back Claude panes last seen running there: that server recorded nothing for Rex to restore.
   -- false keeps them withheld and prints their command instead (default true).
   -- revive_pre_native_claude = false,
+  -- Record and revive the Antigravity CLI (agy) with its open conversation (default true).
+  -- agy = false,
 }

@@ -1,10 +1,11 @@
-// Test stand-in for claude / amp. Never talks to anything; pauses until killed.
+// Test stand-in for claude / amp / agy. Never talks to anything; pauses until killed.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <libgen.h>
+#include <sys/stat.h>
 static void uuid(char *out, unsigned seed) {
   srand(seed ^ (unsigned)getpid());
   const char *h = "0123456789abcdef"; int k = 0;
@@ -64,6 +65,14 @@ int main(int argc, char **argv) {
       dprintf(fd, "open\n");
       printf("thread %s\n", id);
     }
+  } else if (strcmp(prog, "agy") == 0) {
+    // like the Antigravity CLI: the conversation's brain/<id> folder stays open
+    for (int i = 1; i + 1 < argc; i++) if (!strcmp(argv[i], "--conversation")) snprintf(id, sizeof id, "%s", argv[i+1]);
+    if (!id[0]) uuid(id, 3);
+    char p[1024]; snprintf(p, sizeof p, "%s/brain/%s", getenv("FAKE_AGY_DIR"), id);
+    mkdir(p, 0700);
+    open(p, O_RDONLY);
+    printf("conversation %s\n", id);
   }
   fflush(stdout);
   for (;;) pause();

@@ -97,6 +97,69 @@ local flags = {
 }
 for i, c in ipairs(flags) do check("claude_flags " .. i, A.claude_flags(c[1]), c[2]) end
 
+-- Antigravity CLI (agy): flags kept for a restart, the open conversation, config switch
+do
+  local id1, id2 = "11111111-2222-3333-4444-555555555555", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+  local cases = {
+    { {}, {} },
+    { { "--model", "gemini-3", "--mode=plan", "--add-dir", "/a" }, { "--model", "gemini-3", "--mode=plan", "--add-dir", "/a" } },
+    { { "-model", "x", "--sandbox", "--dangerously-skip-permissions" }, { "-model", "x", "--sandbox", "--dangerously-skip-permissions" } },
+    { { "--conversation", id1, "--effort", "high" }, { "--effort", "high" } },
+    { { "-r", id1, "--resume=" .. id1, "-c", "--continue", "--new-project" }, {} },
+    { { "-i", "first prompt", "--prompt-interactive=again", "--model", "m" }, { "--model", "m" } },
+    { { "--model", "m", "a prompt", "--sandbox" }, { "--model", "m" } },
+    { { "--print=false", "--model", "m" }, { "--model", "m" } },
+  }
+  for i, c in ipairs(cases) do check("agy_flags " .. i, A.agy_flags(c[1]), c[2]) end
+  check("agy print mode is not a conversation", A.agy_flags({ "-p", "hello" }), nil)
+  check("agy --print is not a conversation", A.agy_flags({ "--model", "m", "--print" }), nil)
+  check("agy --prompt is not a conversation", A.agy_flags({ "--prompt" }), nil)
+  check("agy subcommand is not a conversation", A.agy_flags({ "conversations", "list" }), nil)
+  check("agy subcommand after flags", A.agy_flags({ "--model", "m", "mcp", "list" }), nil)
+
+  local real_exec, real_argv, real_env, hub = A.exec, A.argv, A.proc_env, A.config.hub
+  local lsof, stat = "", ""
+  A.exec = function(argv)
+    if argv[1] == "lsof" then return { ok = true, stdout = lsof } end
+    if argv[1] == "stat" then return { ok = true, stdout = stat } end
+    return real_exec(argv)
+  end
+  A.proc_env = function() return nil end
+  local brain = "/Users/u/.gemini/antigravity-cli/brain/"
+  lsof = "p42\nn/Users/u/Projects\nn" .. brain .. id1 .. "\nn" .. brain .. id1 .. "/scratch\nn" .. brain .. id1 .. "/.user_uploaded/x.jpg\n"
+  check("agy conversation from its brain folder", A.agy_conversation(42, { "agy" }), id1)
+  lsof = "n" .. brain .. id1 .. "/scratch\nn" .. brain .. id2 .. "/scratch\n"
+  stat = "100 " .. brain .. id1 .. "\n200 " .. brain .. id2 .. "\n"
+  check("agy: the newest of several conversations", A.agy_conversation(42, { "agy" }), id2)
+  lsof = "n/Users/u/brain/not-a-uuid\n"
+  check("agy: started-with conversation as a last resort", A.agy_conversation(42, { "agy", "-r", id2 }), id2)
+  check("agy: --conversation= form", A.agy_conversation(42, { "agy", "--conversation=" .. id1 }), id1)
+  check("agy: nothing found", A.agy_conversation(42, { "agy", "--model", "m" }), nil)
+
+  A.config.hub = false
+  A.argv = function() return { "agy", "--model", "m", "-r", id1, "-i", "hi" } end
+  lsof = "n" .. brain .. id2 .. "\n"
+  local e = A.classify({ fg = "agy", pid = 42 })
+  check("classify agy kind", e and e.kind, "agy")
+  check("classify agy fresh", e and e.fresh, { "agy", "--model", "m" })
+  check("classify agy revive", e and e.revive, { "agy", "--model", "m", "--conversation", id2 })
+  lsof = ""
+  A.argv = function() return { "agy" } end
+  e = A.classify({ fg = "agy", pid = 42 })
+  check("classify agy without a conversation starts a new one", e and { e.revive, e.note },
+    { { "agy" }, "conversation not found, starts a new one" })
+  A.argv = function() return { "agy", "-p", "one shot" } end
+  check("classify agy print mode", A.classify({ fg = "agy", pid = 42 }), nil)
+  check("agy is an agent kind", A.AGENT_KINDS.agy, true)
+  check("agy is an agent program", A.agent_command("HUB_NAME=x agy --conversation " .. id1), true)
+  A.config.agy = false
+  A.argv = function() return { "agy" } end
+  check("agy = false: not recorded", A.classify({ fg = "agy", pid = 42 }), nil)
+  check("agy = false: not an agent program", A.agent_program("agy"), false)
+  A.config.agy = true
+  A.exec, A.argv, A.proc_env, A.config.hub = real_exec, real_argv, real_env, hub
+end
+
 do
   local hub, prompt = A.config.hub, A.config.resume_prompt
   local text = "Check the team's inbox; $(echo unsafe)"

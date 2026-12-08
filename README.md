@@ -1,8 +1,8 @@
 # rex-agents
 
-Park Claude Code and Amp projects in [Rex](https://www.superlogical.com/rex/), then reopen their layouts and conversations. After a server restart, press **⌘⇧B** to recover programs not handled by Rex's native resume support.
+Park Claude Code, Amp and Antigravity CLI (`agy`) projects in [Rex](https://www.superlogical.com/rex/), then reopen their layouts and conversations. After a server restart, press **⌘⇧B** to recover programs not handled by Rex's native resume support.
 
-Rex restores sessions, tabs, splits, pane labels and working directories. Newer Rex servers also restore supported programs through native resume hooks and trust rules. rex-agents keeps **Amp fallback and project parking**: save a project's layout and conversations, close the session, and reopen it later. Older Rex servers still use the extension to recover Claude Code.
+Rex restores sessions, tabs, splits, pane labels and working directories. Newer Rex servers also restore supported programs through native resume hooks and trust rules. rex-agents keeps **Amp and agy fallback and project parking**: save a project's layout and conversations, close the session, and reopen it later. Older Rex servers still use the extension to recover Claude Code.
 
 Runs as a Lua extension inside Rex. No hub, Python, Node or separate Lua installation required.
 
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/59f85a04-6293-4381-8673-1e98ec55dafc
 - macOS and Rex **0.1.0-preview.18 or newer**; legacy recovery tested on preview.18 (API 13), preview.20 (API 16), preview.21 (API 18) and preview.23 (API 19). Native coexistence tested on preview.25 (API 24).
 - Native prompts need **Rex server preview.21+** and a compatible connected app. Older servers use floating terminal pickers.
 - **fzf** for terminal/fallback pickers; Homebrew installs it with rex-agents. Clone users: `brew install fzf`.
-- Claude Code and/or Amp installed and available to your shell for agent recovery.
+- Claude Code, Amp and/or the Antigravity CLI (`agy`) installed and available to your shell for agent recovery.
 - macOS tools `ps`, `lsof`, `osascript` and `/usr/bin/nc` (normally already present).
 
 This README describes `main`. Homebrew installs the version pinned in the [tap formula](Formula/rex-agents.rb). See the [changelog](CHANGELOG.md) for changes by version.
@@ -87,7 +87,7 @@ Put that PATH line in your shell startup file too. Setup does not change PATH, a
 
 ## Quick start
 
-1. Install, reload config, and run Claude Code or Amp normally in a tiled pane.
+1. Install, reload config, and run Claude Code, Amp or `agy` normally in a tiled pane.
 2. Run `rex-agents save`, then `rex-agents status` and `rex-agents verify`.
 3. After a Rex server restart, let Rex restore native-supported programs. Run `rex-agents status` if a pane stays empty.
 4. Press **⌘⇧B** for eligible fallback programs. All offered rows start selected; toggle the programs you want, then **⌘Return** confirms the native picker. **Esc** cancels.
@@ -143,11 +143,12 @@ Use **Agents: Explain Withheld Programs** to see why Bring Back withheld a pane 
 | `amp` | Continue the discovered thread; otherwise start a new thread. |
 | `amp-runner` | Restart `amp --no-tui …` with its recorded arguments. |
 | `amp-orb` | Restart `amp orb provider …`; no generated hub name. |
+| `agy` | Antigravity CLI: its flags plus `--conversation ID` for the open conversation; otherwise start a new one. |
 | `labelled` | Use the current configured command for that pane label. |
 | `services` | Run your action once per selected Rex session. |
 | Viewer basename, e.g. `btop` | Replay its saved arguments using PATH. |
 
-Amp one-shot `-x` / `--execute` jobs are excluded (`--execute=…` also on `main`). Codex has no built-in conversation recovery. [Recognition limits and status states](docs/advanced.md#recognition-and-status).
+Amp one-shot `-x` / `--execute` jobs and agy print mode (`-p` / `--print`) and subcommands are excluded (`--execute=…` also on `main`). Codex has no built-in conversation recovery. [Recognition limits and status states](docs/advanced.md#recognition-and-status).
 
 ### Keys, palette actions and CLI
 
@@ -233,6 +234,7 @@ Config edits apply on the watcher's next save and the next palette action, witho
 | `resume_prompt` | `nil` (off) | With hub enabled, send one initial prompt on eligible Claude conversation restores. Costs one turn per restored session; [temporary waiter workaround](docs/names-json.md#optional-resume-prompt). |
 | `notify` | `true` | Restart notification; `false` disables it. |
 | `keep_missing` | `604800` | Seconds to retain missing panes (one week). |
+| `agy` | `true` | Record and revive the Antigravity CLI (`agy`) like Amp. `false` ignores agy panes. |
 | `revive_pre_native_claude` | `true` | After an upgrade from a server without native resume, Revive brings back Claude panes last seen running there. `false` leaves them withheld with a printed command. |
 | `shells` | `{"zsh","-zsh","bash","-bash","sh","fish","login"}` | Add foreground names treated as shells. |
 | `viewers` | `{}` | Basenames restarted with saved arguments. |

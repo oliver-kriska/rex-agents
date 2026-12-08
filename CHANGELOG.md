@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Antigravity CLI (`agy`) support.** The watcher records `agy` panes with the conversation they have open (the `brain/<id>` folder) and their launch flags, and Revive, Park and templates start them again with `agy … --conversation ID`. agy panes get hub names like Claude and Amp, so the hub's `antigravity` harness finds them in `names.json`. Print mode and subcommands are skipped. Set `agy = false` to ignore agy.
 - **Claude comes back after upgrading from a server without native resume.** Rex servers before preview.25 recorded nothing for Claude, so after an upgrade Rex had nothing to restore, and Revive withheld every Claude pane anyway. Revive now brings back Claude panes last seen running on such a server, once the new server reads an empty record list for the pane. `panes.json` keeps that server's answer in `native.alive_state`; saves from v0.3.0 are migrated on the first save after the upgrade. `status` marks these panes. Set `revive_pre_native_claude = false` to keep them withheld.
 - Park warns about stopping Claude in the close choice itself. If the final check finds a new tiled pane, a changed foreground program or a newly busy Claude conversation, Park keeps the session open.
 - The native template picker shows tab counts and saved times. **Agents: Explain Withheld Programs** lists reasons from Bring Back without showing saved commands or starting anything.

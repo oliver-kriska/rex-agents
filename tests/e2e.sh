@@ -4,7 +4,7 @@
 #   - pins every rex call with -S (REX_SERVER alone falls back to the home server when the
 #     named server is down)
 #   - "restarts" by sending SIGTERM to that server's PID only, after checking its command line
-#   - runs fake `claude` / `amp` binaries (tests/fake.c), never the real ones
+#   - runs fake `claude` / `amp` / `agy` binaries (tests/fake.c), never the real ones
 #
 # Covers: save → server restart → revive; park → reopen with conversations; template round trip;
 # HUB_NAME names (chosen once, kept across restart/revive/park, made unique on template-open).
@@ -55,9 +55,10 @@ cleanup() { stop_watch; stop_extra; stop_server; rm -f "$SOCK" "$HUB_SOCK"; rm -
 trap cleanup EXIT INT TERM
 
 # ---- environment: fakes first on PATH, private dirs, a zsh that reads none of your rc files
-mkdir -p "$T/bin" "$T/state" "$T/cfg" "$T/agents" "$T/templates" "$T/claude" "$T/amp/threads" "$T/zdot" "$T/w/dir with space" "$T/w/hub-live" "$T/w/plain"
+mkdir -p "$T/bin" "$T/state" "$T/cfg" "$T/agents" "$T/templates" "$T/claude" "$T/amp/threads" "$T/agy/brain" "$T/zdot" "$T/w/dir with space" "$T/w/hub-live" "$T/w/plain"
 cc -O0 -o "$T/bin/claude" "$ROOT/tests/fake.c"
 cp "$T/bin/claude" "$T/bin/amp"
+cp "$T/bin/claude" "$T/bin/agy"
 cp "$T/bin/claude" "$T/bin/hub-server"
 cp "$T/bin/claude" "$T/bin/btop"
 ln -s "$REX" "$T/bin/rex"
@@ -92,7 +93,7 @@ EOF
 unset REX_SESSION REX_BLOCK REX_CLIENT HUB_NAME
 export ZDOTDIR="$T/zdot" PATH="$T/bin:$PATH" REX_SERVER="$URL" REX_AGENTS_SERVER="$URL" \
   REX_AGENTS_STATE="$T/agents" REX_AGENTS_TEMPLATES="$T/templates" REX_AGENTS_CLAUDE_SESSIONS="$T/claude" \
-  REX_AGENTS_CONFIG="$T/local.lua" FAKE_AMP_DIR="$T/amp" REX_AGENTS_WATCH_LABEL=- FAKE_EVENTS="$T/events.txt"
+  REX_AGENTS_CONFIG="$T/local.lua" FAKE_AMP_DIR="$T/amp" FAKE_AGY_DIR="$T/agy" REX_AGENTS_WATCH_LABEL=- FAKE_EVENTS="$T/events.txt"
 RA="$ROOT/bin/rex-agents"
 
 start_server() {
@@ -1028,6 +1029,37 @@ kill -0 "$WATCH_PID" || fail "watcher restarted or exited"
 stop_watch
 ok "watcher reload: same PID, changed classification, bad config retained/warned once, repair applied; CLI stays strict"
 
+# ---- Antigravity CLI (agy): the conversation from its open brain/<id> folder, revived with
+# --conversation ID and the same flags; print mode is not a conversation
+AP="$T/agents/panes.json"
+cat >"$T/agy.lua" <<EOF
+local function b(label, cmd) return { block = { flavor = "com.superlogical.terminal.shell", label = label,
+  options = { cwd = "$T/w/plain", initial_input = cmd .. "\r" } } } end
+assert(rex.call("session.create", { label = "Agy", initial_windows = {
+  { window_label = "G", layout = { split = { direction = "horizontal", ratio = 0.5,
+    before = b("gy", "agy --model gm -i 'first prompt'"), after = b("gyp", "agy -p 'one shot'") } } } } }))
+EOF
+rx 'do' "$T/agy.lua" >/dev/null
+wait_for Agy gy "^conversation "
+wait_for Agy gyp "^FAKE agy"
+GY_ID=$(pane Agy gy | sed -n 's/^conversation //p' | head -1)
+"$RA" save >/dev/null
+gy() { jq -c --arg f "$1" '[.panes[] | select(.session == "Agy" and .label == "gy")][0] | .[$f]' "$AP"; }
+[ "$(gy kind)" = '"agy"' ] || { jq '.panes' "$AP"; fail "agy: recorded"; }
+[ "$(gy fresh)" = '["agy","--model","gm"]' ] || fail "agy: flags kept, first prompt dropped: $(gy fresh)"
+[ "$(gy revive)" = "[\"agy\",\"--model\",\"gm\",\"--conversation\",\"$GY_ID\"]" ] || fail "agy: revive continues the open conversation: $(gy revive)"
+[ "$(gy hub_name)" = '"gy"' ] || fail "agy: hub name from the pane label: $(gy hub_name)"
+jq -e '[.panes[] | select(.session == "Agy" and .label == "gyp")] | length == 0' "$AP" >/dev/null || fail "agy: print mode is not saved"
+rx send-key -s Agy -b "$(bid_of Agy gy)" ctrl+c
+i=0; until [ "$("$RA" status --json | jq -r '[.panes[] | select(.session == "Agy" and .label == "gy")][0].state')" = "not running" ]; do
+  i=$((i + 1)); [ $i -lt 100 ] || { "$RA" status; fail "agy: pane did not return to the shell"; }; sleep 0.2
+done
+"$RA" revive --only "$(bid_of Agy gy)" >"$T/agy-revive.txt"
+[ "$(grep -c '^started:' "$T/agy-revive.txt")" = 1 ] || { cat "$T/agy-revive.txt"; fail "agy: Revive starts it"; }
+wait_for Agy gy "argv: \[--model\] \[gm\] \[--conversation\] \[$GY_ID\]"
+wait_for Agy gy "^hub=gy$"
+ok "agy: flags and open conversation saved, print mode skipped, Revive continues it with its hub name"
+
 # ---- upgrade from a server without native resume (REX_UPGRADE_BIN=preview.25 or newer, with a
 # legacy REX_BIN): the old server recorded nothing for Claude, so Revive brings it back on the new
 # server. A native-to-native restart afterwards keeps it withheld. Separate state dir.
@@ -1044,11 +1076,25 @@ if [ -n "${REX_UPGRADE_BIN:-}" ]; then
   }
   cat >"$T/upgrade.lua" <<EOF
 assert(rex.call("session.create", { label = "Upgrade", initial_windows = {
-  { window_label = "U", layout = { block = { flavor = "com.superlogical.terminal.shell", label = "cl",
-    options = { cwd = "$T/w/plain", initial_input = "claude\r" } } } } } }))
+  { window_label = "U", layout = { split = { direction = "horizontal", ratio = 0.5,
+    before = { block = { flavor = "com.superlogical.terminal.shell", label = "cl",
+      options = { cwd = "$T/w/plain", initial_input = "claude\r" } } },
+    after = { block = { flavor = "com.superlogical.terminal.shell", label = "ag",
+      options = { cwd = "$T/w/plain", initial_input = "agy --mode plan\r" } } } } } } } }))
 EOF
   rx 'do' "$T/upgrade.lua" >/dev/null
   wait_for Upgrade cl "^session "
+  wait_for Upgrade ag "^conversation "
+  AG_ID=$(pane Upgrade ag | sed -n 's/^conversation //p' | head -1)
+  # agy has no native resume record on any server: Revive brings it back after every restart
+  revive_agy() {
+    i=0; until [ "$(ura status --json | jq -r '[.panes[] | select(.label == "ag")][0].state')" = "not running" ]; do
+      i=$((i + 1)); [ $i -lt 100 ] || { ura status; fail "upgrade: ag did not come back as an idle shell ($1)"; }; sleep 0.2
+    done
+    ura revive --only "$(bid_of Upgrade ag)" >"$T/up-agy.txt"
+    [ "$(grep -c '^started:' "$T/up-agy.txt")" = 1 ] || { cat "$T/up-agy.txt"; fail "upgrade: Revive starts agy ($1)"; }
+    wait_for Upgrade ag "argv: \[--mode\] \[plan\] \[--conversation\] \[$AG_ID\]"
+  }
   ura save >/dev/null
   [ "$(cl_field native.alive_state)" = unsupported ] || { cat "$UP"; fail "upgrade: legacy server saved as unsupported"; }
   stop_server
@@ -1064,6 +1110,7 @@ EOF
   ura revive --only "$(bid_of Upgrade cl)" >"$T/up-revive.txt"
   [ "$(grep -c '^started:' "$T/up-revive.txt")" = 1 ] || { cat "$T/up-revive.txt"; fail "upgrade: Revive starts Claude"; }
   wait_for Upgrade cl "argv: .*\[--resume\]"
+  revive_agy "after the upgrade"
   ura save >/dev/null
   [ "$(cl_field native.alive_state)" = no_record ] || { cat "$UP"; fail "upgrade: running on the new server replaces the evidence"; }
   stop_server
@@ -1073,7 +1120,8 @@ EOF
   ura revive --only "$(bid_of Upgrade cl)" >"$T/up-revive2.txt"
   ! grep -q '^started:' "$T/up-revive2.txt" || { cat "$T/up-revive2.txt"; fail "upgrade: native-to-native restart must withhold Claude"; }
   grep -q "run it yourself: " "$T/up-revive2.txt" || { cat "$T/up-revive2.txt"; fail "upgrade: withheld pane prints its command"; }
-  ok "upgrade from a server without native resume: Claude revived once; native restart withholds it"
+  revive_agy "after a native-to-native restart"
+  ok "upgrade from a server without native resume: Claude revived once; native restart withholds it; agy revived with its conversation both times"
 fi
 
 "$REX" --autostart=false -S "$URL" 'do' "$ROOT/tests/unit.lua" >"$T/unit.txt" || { cat "$T/unit.txt"; fail "unit tests"; }

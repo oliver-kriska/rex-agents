@@ -6,7 +6,7 @@ Hub integration is optional. Add `hub = true` inside `~/.config/rex/rex-agents.l
 
 By default, `names.json` is the only source of generated hub names for new launches. Revive, template-open and start-pending do not add `HUB_NAME`. Set `hub_env = true` alongside `hub = true` to restore the old prefix on Claude Code, interactive Amp and Amp runner commands. Amp orb providers and viewers receive no generated prefix. Existing or manually supplied `HUB_NAME` values remain recognised; already-running agents keep their environment.
 
-In prefix-free panes, nested Claude/Amp agents and teammates no longer inherit the pane's environment name. With chief's ancestry-aware client they use its `<folder>-<harness>` fallback. This depends on the chief client, not just this producer; test the two together before migrating. Existing prefixed panes must be relaunched without an inherited/manual `HUB_NAME` to get this behavior.
+In prefix-free panes, nested Claude/Amp/agy agents and teammates no longer inherit the pane's environment name. With chief's ancestry-aware client they use its `<folder>-<harness>` fallback. This depends on the chief client, not just this producer; test the two together before migrating. Existing prefixed panes must be relaunched without an inherited/manual `HUB_NAME` to get this behavior.
 
 Saves assign unique names among live agent panes **on the inspected Rex server**, not across servers. Priority:
 
@@ -26,7 +26,7 @@ Each enabled save writes an atomic, mode-600 `~/.local/state/rex-agents/names.js
 
 Revive, template-open and start-pending also publish a newly launched agent's PID as soon as its foreground process is recognised, without waiting for the watcher or a conversation file. The detected relaunched Claude child is included too. The startup path polls every 0.2 s with a nine-second wall-clock budget after typing Enter, caps subprocess timeouts to the remaining budget, and targets publication within **10 s per launched pane**. If it cannot confirm/publish, it reports a warning and continues; the watcher still saves 20 s after the first process event and every 120 s. Held commands and hub-disabled launches do not poll.
 
-Agents started by hand, such as `claude --resume …` typed into a pane, are published by the running watcher. When a pane's foreground process becomes `claude` or `amp`, it publishes that one block with a three-second budget, usually well under a second after the process appears. If that fails, the 20 s and 120 s saves still cover it. Without a running watcher, hand-started agents wait for the next `rex-agents save`.
+Agents started by hand, such as `claude --resume …` typed into a pane, are published by the running watcher. When a pane's foreground process becomes `claude`, `amp` or `agy`, it publishes that one block with a three-second budget, usually well under a second after the process appears. If that fails, the 20 s and 120 s saves still cover it. Without a running watcher, hand-started agents wait for the next `rex-agents save`.
 
 This is a bounded best-effort startup path, not a guarantee that a failed or indefinitely slow agent starts. Rex IPC and OS scheduling can also stall beyond the polling budget. A consumer should allow at least the 10 s target and retain a retry/reconnect path, rather than assuming a row must exist on its first read. Entries can lag exits until the watcher reconciles them; always validate PID ancestry.
 
@@ -51,7 +51,7 @@ A busy commit is skipped; startup polling retries within its budget. Both `names
 }
 ```
 
-`saved_at` is a Unix timestamp in seconds. A block may also have `published_at`, the Unix-second timestamp of its startup publication; this producer merge watermark survives subsequent scans of the same running agent. Readers may ignore it. `session_id` identifies the **Rex session**, not a Claude conversation. Only recognised running `claude`, `amp` and `amp-runner` panes are published; exited entries can remain until the next full scan. `pids` includes the foreground process and, when found, the relaunched Claude descendant (searched up to two levels down).
+`saved_at` is a Unix timestamp in seconds. A block may also have `published_at`, the Unix-second timestamp of its startup publication; this producer merge watermark survives subsequent scans of the same running agent. Readers may ignore it. `session_id` identifies the **Rex session**, not a Claude conversation. Only recognised running `claude`, `amp`, `amp-runner` and `agy` panes are published; exited entries can remain until the next full scan. `pids` includes the foreground process and, when found, the relaunched Claude descendant (searched up to two levels down).
 
 Disabling hub integration removes the map on the next successful save and stops generated prefixes, metadata, columns and validation. Explicit commands/inherited environments remain user-controlled: rex-agents does not strip manually supplied `HUB_NAME` values.
 
