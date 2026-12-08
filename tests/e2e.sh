@@ -1060,6 +1060,61 @@ wait_for Agy gy "argv: \[--model\] \[gm\] \[--conversation\] \[$GY_ID\]"
 wait_for Agy gy "^hub=gy$"
 ok "agy: flags and open conversation saved, print mode skipped, Revive continues it with its hub name"
 
+# ---- move-tab: the tab and its programs go to another session (session.transfer_window, Rex 1.0);
+# an older server refuses and leaves no empty session behind. Then Reopen Closed Agents.
+cat >"$T/mover.lua" <<EOF
+assert(rex.call("session.create", { label = "Mover", initial_windows = {
+  { window_label = "keep", layout = { block = { flavor = "com.superlogical.terminal.shell", label = "stay",
+      options = { cwd = "$T/w/plain" } } } },
+  { window_label = "go", layout = { block = { flavor = "com.superlogical.terminal.shell", label = "mv",
+      options = { cwd = "$T/w/plain", initial_input = "claude\r" } } } } } }))
+EOF
+rx 'do' "$T/mover.lua" >/dev/null
+wait_for Mover mv "^session "
+MV_SID=$(pane Mover mv | sed -n 's/^session //p' | head -1)
+MSID=$(rx ls --json | jq -r '.sessions[] | select(.label == "Mover") | .session_id')
+MWIN=$(rx window ls -s "$MSID" --json | jq -r '.windows[1].window_id')
+if rx api ls 2>/dev/null | grep -q session.transfer_window; then
+  "$RA" move-tab "$MSID" "$MWIN" Dest >/dev/null || fail "move-tab"
+  wait_for Dest mv "^session $MV_SID"
+  pane Dest mv | grep -q "^FAKE" && fail "move-tab must not start the program again"
+  [ "$(rx window ls -s "$MSID" --json | jq '.windows | length')" = 1 ] || fail "move-tab leaves the other tab"
+  ok "move-tab: tab moved to a new session with its program still running"
+else
+  ! "$RA" move-tab "$MSID" "$MWIN" Dest >"$T/move.txt" 2>&1 || fail "move-tab on a server without transfer_window"
+  grep -q "could not move the tab" "$T/move.txt" || { cat "$T/move.txt"; fail "move-tab explains the refusal"; }
+  [ -z "$(rx ls --json | jq -r '.sessions[] | select(.label == "Dest") | .session_id')" ] || fail "move-tab removes the session it made"
+  ok "move-tab: refused on a server without session.transfer_window, no empty session left"
+fi
+
+cat >"$T/closer.lua" <<EOF
+assert(rex.call("session.create", { label = "Closer", initial_windows = {
+  { window_label = "C", layout = { split = { direction = "horizontal", ratio = 0.5,
+    before = { block = { flavor = "com.superlogical.terminal.shell", label = "rc",
+      options = { cwd = "$T/w/plain", initial_input = "claude --model opus\r" } } },
+    after = { block = { flavor = "com.superlogical.terminal.shell", label = "rg",
+      options = { cwd = "$T/w/plain", initial_input = "agy\r" } } } } } } } }))
+EOF
+rx 'do' "$T/closer.lua" >/dev/null
+wait_for Closer rc "^session "
+wait_for Closer rg "^conversation "
+RC_ID=$(pane Closer rc | sed -n 's/^session //p' | head -1)
+RG_ID=$(pane Closer rg | sed -n 's/^conversation //p' | head -1)
+"$RA" save >/dev/null
+CSID=$(rx ls --json | jq -r '.sessions[] | select(.label == "Closer") | .session_id')
+printf 'if rex.session.attach then rex.session.attach{ session_id = "%s" } end\nassert(rex.call("session.destroy", { session_id = "%s" }))\n' "$CSID" "$CSID" >"$T/close.lua"
+rx 'do' "$T/close.lua" >/dev/null
+"$RA" save >/dev/null
+KEY=$("$RA" closed --json | jq -r '.[] | select(.session == "Closer" and .window == "C") | .key')
+[ -n "$KEY" ] || { "$RA" closed; fail "closed lists the closed tab"; }
+[ "$("$RA" closed --json | jq --arg k "$KEY" '[.[] | select(.key == $k)][0].panes | length')" = 2 ] || fail "closed lists both agents"
+"$RA" reopen "$KEY" >"$T/reopen.txt" || { cat "$T/reopen.txt"; fail "reopen"; }
+grep -q "reopened 2 agents in Closer (new session)" "$T/reopen.txt" || { cat "$T/reopen.txt"; fail "reopen output"; }
+wait_for Closer rc "argv: \[--model\] \[opus\] \[--resume\] \[$RC_ID\]"
+wait_for Closer rg "argv: \[--conversation\] \[$RG_ID\]"
+[ -z "$("$RA" closed --json | jq -r --arg k "$KEY" '.[] | select(.key == $k) | .key')" ] || fail "reopened agents leave the closed list"
+ok "closed + reopen: a closed tab's Claude and agy conversations come back in a new tab"
+
 # ---- upgrade from a server without native resume (REX_UPGRADE_BIN=preview.25 or newer, with a
 # legacy REX_BIN): the old server recorded nothing for Claude, so Revive brings it back on the new
 # server. A native-to-native restart afterwards keeps it withheld. Separate state dir.
@@ -1122,6 +1177,58 @@ EOF
   grep -q "run it yourself: " "$T/up-revive2.txt" || { cat "$T/up-revive2.txt"; fail "upgrade: withheld pane prints its command"; }
   revive_agy "after a native-to-native restart"
   ok "upgrade from a server without native resume: Claude revived once; native restart withholds it; agy revived with its conversation both times"
+
+  # agy native resume through rex-agents' hook. Untrusted while agy_native_resume is off, so Revive
+  # still brings agy back; trusted once it is on, so Rex restores agy itself and Revive withholds it.
+  HOOK="$ROOT/rex-agents/agy-resume-hook.sh"
+  cat >"$T/agyn.lua" <<EOF
+assert(rex.call("session.create", { label = "AgyNative", initial_windows = {
+  { window_label = "N", layout = { block = { flavor = "com.superlogical.terminal.shell", label = "an",
+      options = { cwd = "$T/w/plain", initial_input = "FAKE_AGY_HOOK='$HOOK' agy\r" } } } } } }))
+EOF
+  rx 'do' "$T/agyn.lua" >/dev/null
+  wait_for AgyNative an "^conversation "
+  AN_ID=$(pane AgyNative an | sed -n 's/^conversation //p' | head -1)
+  pane AgyNative an | grep -q "^hook ran" || fail "agy hook: ran"
+  an_record() { jq -r '[.panes[] | select(.label == "an")][0].native.record | "\(.program)/\(.trusted)"' "$UP"; }
+  an_idle() {
+    i=0; until [ "$(ura status --json | jq -r '[.panes[] | select(.label == "an")][0].state')" = "not running" ]; do
+      i=$((i + 1)); [ $i -lt 100 ] || { ura status; fail "agy hook: an did not come back as an idle shell ($1)"; }; sleep 0.2
+    done
+  }
+  i=0; until ura save >/dev/null && [ "$(an_record)" = agy/false ]; do
+    i=$((i + 1)); [ $i -lt 50 ] || { jq '.panes' "$UP"; fail "agy hook: Rex keeps an untrusted agy report"; }; sleep 0.2
+  done
+  stop_server
+  start_server
+  an_idle untrusted
+  ura save >/dev/null
+  ura revive --only "$(bid_of AgyNative an)" >"$T/an-revive.txt"
+  [ "$(grep -c '^started:' "$T/an-revive.txt")" = 1 ] || { cat "$T/an-revive.txt"; fail "agy hook: untrusted report, Revive starts agy"; }
+  wait_for AgyNative an "argv: \[--conversation\] \[$AN_ID\]"
+  ok "agy hook: untrusted report kept, Revive continues the conversation"
+
+  perl -0pi -e 's/^  hub = true,\n/  hub = true,\n  agy_native_resume = true,\n/m' "$T/local.lua"
+  grep -q "agy_native_resume = true" "$T/local.lua" || fail "agy hook: config edit"
+  stop_server
+  start_server
+  an_idle "rule loaded"
+  rx send -s AgyNative -b "$(bid_of AgyNative an)" "FAKE_AGY_HOOK='$HOOK' agy --conversation $AN_ID"
+  rx send-key -s AgyNative -b "$(bid_of AgyNative an)" enter
+  wait_for AgyNative an "^hook ran"
+  i=0; until ura save >/dev/null && [ "$(an_record)" = agy/true ]; do
+    i=$((i + 1)); [ $i -lt 50 ] || { jq '.panes' "$UP"; fail "agy hook: the trust rule trusts the report"; }; sleep 0.2
+  done
+  stop_server
+  start_server
+  i=0; until [ "$(pane AgyNative an | grep -c "argv: \[--conversation\] \[$AN_ID\]")" -ge 1 ] \
+    && [ "$(ura status --json | jq -r '[.panes[] | select(.label == "an")][0].state')" != "not running" ]; do
+    i=$((i + 1)); [ $i -lt 100 ] || { pane AgyNative an | tail -5; ura status; fail "agy hook: Rex restores agy"; }; sleep 0.2
+  done
+  ura save >/dev/null
+  ura revive --only "$(bid_of AgyNative an)" >"$T/an-revive2.txt"
+  ! grep -q '^started:' "$T/an-revive2.txt" || { cat "$T/an-revive2.txt"; fail "agy hook: Revive leaves a trusted agy to Rex"; }
+  ok "agy hook: with agy_native_resume Rex restores the agy conversation itself"
 fi
 
 "$REX" --autostart=false -S "$URL" 'do' "$ROOT/tests/unit.lua" >"$T/unit.txt" || { cat "$T/unit.txt"; fail "unit tests"; }

@@ -72,6 +72,13 @@ int main(int argc, char **argv) {
     char p[1024]; snprintf(p, sizeof p, "%s/brain/%s", getenv("FAKE_AGY_DIR"), id);
     mkdir(p, 0700);
     open(p, O_RDONLY);
+    // FAKE_AGY_HOOK: run rex-agents' PreInvocation hook as agy would (stdin JSON, agy an ancestor)
+    const char *hook = getenv("FAKE_AGY_HOOK");
+    if (hook && *hook) {
+      char cmd[2048];
+      snprintf(cmd, sizeof cmd, "printf '{\"hookEventName\":\"PreInvocation\",\"conversationId\":\"%s\",\"rootConversationId\":\"%s\"}' | '%s' >/dev/null", id, id, hook);
+      if (system(cmd) == 0) printf("hook ran\n");
+    }
     printf("conversation %s\n", id);
   }
   fflush(stdout);

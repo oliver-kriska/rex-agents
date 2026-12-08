@@ -127,9 +127,17 @@ After a server restart, the watcher can send **“N panes can be brought back �
 3. Later, press **⌘⇧T**, select `demo`, then **Continue conversations**. The native picker shows the tab count and saved time. The terminal fallback combines template and mode in one list.
 4. Switch to the new session with Rex's **⌘K**. Tabs, splits and directories return, and agents with saved resume commands continue their conversations.
 
+If a pane of the template went on in a newer conversation after the template was saved (same tab, pane label, folder and program, in a tab you have since closed), the picker says so and offers **Continue newest conversations** first.
+
 Choose **Fresh agents** instead to start new conversations. Without a saved resume command, “Continue” uses the fresh command too; fzf omits its “continue” row in that case. The last successfully opened template comes first. Opening creates a session but does not select it in the app, and refuses a duplicate session name.
 
 **Save Session as Template** and **Save Tab as Template** ask for a name prefilled from the session/tab. Older servers save with that default immediately; an explicit `name` action argument skips the prompt. Filenames use lowercase slugs. Templates live in `~/.config/rex/templates/`. [Template JSON, held commands and copying tabs](docs/advanced.md#templates-and-copying-tabs).
+
+### Reopen a tab you closed
+
+**Agents: Reopen Closed Agents** lists tabs you closed whose agents still have saved conversations (kept for `keep_missing`, a week), newest first. Choosing one opens a new tab with those agents continuing their conversations: in its old session when that is still open, otherwise in a new session with the old name. Conversations running in another pane are left out. From a terminal: `rex-agents closed` and `rex-agents reopen KEY`.
+
+**Agents: Move Tab to Session** moves the current tab, with its programs still running, to a session you name, creating it if needed (Rex 1.0+).
 
 ### Inspect what can be restored
 
@@ -160,6 +168,8 @@ Amp one-shot `-x` / `--execute` jobs and agy print mode (`-p` / `--print`) and s
 | None | Agents: Save Session as Template | `save_session_template` |
 | None | Agents: Save Tab as Template | `save_tab_template` |
 | None | Agents: Park Session (close, reopen later) | `park_session` |
+| None | Agents: Reopen Closed Agents | `reopen_closed` |
+| None | Agents: Move Tab to Session | `move_tab` |
 
 To rebind, first remove the two `rex-agents:begin` / `rex-agents:end` marker comments from the setup-added block in `~/.config/rex/init.lua`, keeping its require line. Then edit it, for example:
 
@@ -181,8 +191,12 @@ require("rex-agents.actions"){ keys = { revive = "cmd+shift+r", open = false } }
 | `verify [--against FILE]` | Check state; errors cause failure, warnings do not. |
 | `template-list` | List template filename slugs. |
 | `template-save SESSION_ID [NAME] [--window WINDOW_ID]` | Save a session or one tab. |
-| `template-open [NAME\|--pick] [--fresh]` | Open a template; no name opens the picker. |
+| `template-open [NAME\|--pick] [--fresh\|--newest]` | Open a template; no name opens the picker. `--newest` continues conversations its panes went on to after it was saved. |
 | `park SESSION_ID [NAME]` | Save, then ask to close. |
+| `closed [--json]` | Agents whose tab was closed, with saved conversations, by session and tab. |
+| `reopen [KEY\|--pick]` | Reopen one closed tab's agents as a new tab. |
+| `move-tab SESSION_ID WINDOW_ID NAME` | Move a tab, programs still running, to session NAME (made if needed). Rex 1.0+. |
+| `agy-hook [install\|uninstall\|status]` | The optional agy hook for Rex native resume; see `agy_native_resume`. |
 | `tab-to-session SESSION_ID WINDOW_ID NAME` | Copy a tab and stage commands; leave the original open. |
 | `start-pending NAME` | Start staged commands; keep failed entries for retry. |
 | `--help` | CLI usage. |
@@ -235,6 +249,8 @@ Config edits apply on the watcher's next save and the next palette action, witho
 | `notify` | `true` | Restart notification; `false` disables it. |
 | `keep_missing` | `604800` | Seconds to retain missing panes (one week). |
 | `agy` | `true` | Record and revive the Antigravity CLI (`agy`) like Amp. `false` ignores agy panes. |
+| `agy_native_resume` | `false` | Experimental. With `rex-agents agy-hook install`, add a Rex trust rule so Rex itself restores agy conversations after a server restart (Rex 1.0+); Revive then leaves those panes to Rex. Reload Rex config after changing it. |
+| `amp_flags` | `true` | Keep interactive Amp options (`--mode`, `--model`, `--effort`, …) when Amp is started again. `false` restores plain `amp`. |
 | `revive_pre_native_claude` | `true` | After an upgrade from a server without native resume, Revive brings back Claude panes last seen running there. `false` leaves them withheld with a printed command. |
 | `shells` | `{"zsh","-zsh","bash","-bash","sh","fish","login"}` | Add foreground names treated as shells. |
 | `viewers` | `{}` | Basenames restarted with saved arguments. |

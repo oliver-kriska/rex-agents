@@ -148,7 +148,7 @@ return function(opts)
       A().reload_config()
       local function fallback() floating(ctx, "projects", { "template-open", "--pick" }) end
       if not has_ui() then return fallback() end
-      local items, unreadable = {}, {}
+      local items, unreadable, newer = {}, {}, {}
       for _, name in ipairs(A().template_names()) do
         local ok, t = pcall(A().load_template, name)
         local row = { id = name, title = name, icon = "folder" }
@@ -158,6 +158,12 @@ return function(opts)
           if type(t.saved_at) == "string" and t.saved_at:match("^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d$") then
             row.subtitle = "Saved " .. t.saved_at
           end
+          local nok, n = pcall(A().template_newer, t)
+          if nok and #n > 0 then
+            newer[name] = n
+            row.subtitle = (row.subtitle and row.subtitle .. " · " or "")
+              .. (#n == 1 and "1 pane went on in a newer conversation" or #n .. " panes went on in newer conversations")
+          end
         else
           unreadable[name] = true
           row.subtitle = "Cannot read template"
@@ -165,16 +171,25 @@ return function(opts)
         items[#items + 1] = row
       end
       if #items == 0 then return notice("No templates yet. Save a session as a template first.", fallback) end
-      local name = prompt("pick", { title = "Open project template", items = items }, fallback)
+      local name = prompt("pick", { title = "Open project template", placeholder = "Filter templates", items = items }, fallback)
       if not name then return end
       if unreadable[name] then return notice("Cannot open this template. Check its JSON file.", function() end) end
-      local mode = prompt("pick", { title = "Open " .. name, items = {
+      local modes = {
         { id = "continue", title = "Continue conversations", icon = "terminal" },
         { id = "fresh", title = "Fresh agents", icon = "plus" },
-      } }, fallback)
+      }
+      if newer[name] then
+        local labels = {}
+        for _, n in ipairs(newer[name]) do labels[#labels + 1] = n.label end
+        table.insert(modes, 1, { id = "newest", title = "Continue newest conversations", icon = "terminal",
+          subtitle = "Newer than the template: " .. table.concat(labels, ", ") })
+        modes[2].subtitle = "As saved " .. tostring(A().load_template(name).saved_at or "")
+      end
+      local mode = prompt("pick", { title = "Open " .. name, items = modes }, fallback)
       if not mode then return end
       local argv = { "template-open", name, "--linger" }
       if mode == "fresh" then argv[#argv + 1] = "--fresh" end
+      if mode == "newest" then argv[#argv + 1] = "--newest" end
       floating(ctx, "projects", argv)
     end,
   }
@@ -212,6 +227,55 @@ return function(opts)
       end
     end,
   }
+
+  rex.action{
+    name = "reopen_closed", title = "Agents: Reopen Closed Agents", category = "Agents",
+    keywords = "reopen closed tab restore undo conversation claude amp agy",
+    description = "Lists agents whose tab was closed while their conversation is still saved; enter reopens them as a tab",
+    run = function(ctx)
+      A().reload_config()
+      local function fallback() floating(ctx, "reopen", { "reopen", "--pick" }) end
+      if not has_ui() then return fallback() end
+      local items = {}
+      for _, g in ipairs(A().closed_agents()) do
+        local names = {}
+        for _, p in ipairs(g.panes) do names[#names + 1] = (p.label and p.label ~= "shell") and p.label or p.kind end
+        items[#items + 1] = { id = g.key, icon = "terminal", title = tostring(g.session or "?") .. " › " .. tostring(g.window or "tab"),
+          subtitle = table.concat(names, ", "), detail = os.date("%b %d %H:%M", g.seen) }
+      end
+      if #items == 0 then return notice("No closed agents with saved conversations.", fallback) end
+      local key = prompt("pick", { title = "Reopen closed agents", placeholder = "Filter sessions and tabs",
+        items = items, confirm = "Reopen" }, fallback)
+      if not key then return end
+      floating(ctx, "reopen", { "reopen", key, "--linger" })
+    end,
+  }
+  rex.action{
+    name = "move_tab", title = "Agents: Move Tab to Session", category = "Agents",
+    keywords = "move tab window session transfer split out",
+    description = "Moves this tab, with its programs still running, to another session (created if needed)",
+    args = { name = "string?" },
+    run = function(ctx, args)
+      local wid = window_of(ctx)
+      if not wid then error("can't tell which tab this is", 0) end
+      local name = args and args.name ~= "" and args.name or nil
+      if not name then
+        name = prompt("input", { title = "Move this tab to session", placeholder = "Session name", confirm = "Move" },
+          function() return { message = "Use: rex-agents move-tab " .. ctx.session_id .. " " .. wid .. " NAME" } end)
+        if type(name) ~= "string" or not name:match("%S") then return name end
+      end
+      local r, msg = A().move_tab(ctx.session_id, wid, name)
+      if not r then return notice(msg, function() return { message = msg } end) end
+    end,
+  }
+
+  -- The agy hook (rex-agents agy-hook install) reports "agy --conversation ID". This rule lets
+  -- Rex restore it after a server restart; without it Rex keeps the report untrusted.
+  local cok, cfg = pcall(function() A().reload_config(); return A().config end)
+  if cok and cfg.agy and cfg.agy_native_resume and type(rex.set) == "function"
+    and type(rex.match) == "table" and rex.match.uuid then
+    rex.set("resume.trust.rex_agents_agy", { command = { "agy", "--conversation", rex.match.uuid } })
+  end
 
   if keys.revive then rex.bind(keys.revive, "revive_agents") end
   if keys.open then rex.bind(keys.open, "open_project") end

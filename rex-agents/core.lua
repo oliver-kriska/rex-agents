@@ -59,6 +59,11 @@ local function default_config()
     revive_pre_native_claude = true,
     -- record and revive the Antigravity CLI (agy) like Amp: its open conversation, then --conversation ID
     agy = true,
+    -- keep the options Amp was started with (--mode, --model, …) when it is started again
+    amp_flags = true,
+    -- trust the resume command that rex-agents' agy hook reports, so Rex itself restores agy
+    -- (install the hook with: rex-agents agy-hook install)
+    agy_native_resume = false,
   }
 end
 
@@ -99,6 +104,12 @@ local function build_config(text)
       if extra.revive_pre_native_claude ~= nil then
         assert(type(extra.revive_pre_native_claude) == "boolean", "revive_pre_native_claude must be true or false")
         config.revive_pre_native_claude = extra.revive_pre_native_claude
+      end
+      for _, key in ipairs({ "amp_flags", "agy_native_resume" }) do
+        if extra[key] ~= nil then
+          assert(type(extra[key]) == "boolean", key .. " must be true or false")
+          config[key] = extra[key]
+        end
       end
       if extra.agy ~= nil then
         assert(type(extra.agy) == "boolean", "agy must be true or false")
@@ -409,6 +420,16 @@ local function attach(sid)
   return rex.session.attach{ session_id = sid }
 end
 
+-- rex.call of a session method, attaching to the sessions SIDS and retrying once when refused.
+local function session_call(method, params, sids)
+  local r, err = rex.call(method, params)
+  if r == nil and not_attached(err) then
+    for _, sid in ipairs(sids) do attach(sid) end
+    r, err = rex.call(method, params)
+  end
+  return r, err
+end
+
 function M.raw_view(sid)
   local v, err = rex.session.view{ session_id = sid }
   if v then return v end
@@ -532,7 +553,10 @@ function M.pre_native_claude(entry, observation)
 end
 
 function M.native_recovery_reason(entry, observation)
-  if (entry.native and entry.native.record) or (observation and observation.record) then
+  local record = (observation and observation.record) or (entry.native and entry.native.record)
+  -- Rex restores only a trusted record. For agy (reported by rex-agents' optional hook) an
+  -- untrusted one means the trust rule is off, so Revive keeps bringing it back.
+  if record and not (entry.kind == "agy" and record.trusted ~= true) then
     return "native resume was reported; restore outcome is unknown, ordinary Revive is disabled",
       "Native resume reported; outcome unknown"
   end
@@ -1036,6 +1060,34 @@ local function has(list, x)
   return false
 end
 
+-- Interactive Amp options kept for a restart (amp --help). Anything else, such as a prompt, a
+-- thread ID, --last or a one-shot option, is left out.
+local AMP_VALUE = set_of({ "--visibility", "--settings-file", "--log-level", "--log-file", "--mcp-config",
+  "-m", "--mode", "--effort", "--features", "--model", "--executor", "--runner-dir" })
+local AMP_FLAG = set_of({ "--notifications", "--no-notifications", "--color", "--no-color", "--ide", "--no-ide",
+  "--fast", "--remote-control-terminal", "--no-remote-control-terminal", "--dangerously-allow-all" })
+
+function M.amp_flags(args)
+  local out, i, n = {}, 1, #args
+  while i <= n do
+    local a = args[i]
+    if a == "--" then break end
+    local key = a:match("^([^=]*)")
+    local has_eq = a:find("=", 1, true) ~= nil
+    if AMP_VALUE[key] then
+      out[#out + 1] = a
+      if not has_eq then
+        if args[i + 1] then out[#out + 1] = args[i + 1] end
+        i = i + 1
+      end
+    elseif AMP_FLAG[key] and not has_eq then
+      out[#out + 1] = a
+    end
+    i = i + 1
+  end
+  return M.dedupe_flags(out)
+end
+
 local function amp_entry(pid, argv)
   local rest = slice(argv, 2)
   for _, arg in ipairs(rest) do
@@ -1052,7 +1104,8 @@ local function amp_entry(pid, argv)
     return { kind = "amp-orb", fresh = a, revive = a }
   end
   local t = amp_thread(pid, argv)
-  return { kind = "amp", fresh = { "amp" }, revive = t and { "amp", "threads", "continue", t } or { "amp" },
+  local fresh = concat({ "amp" }, M.config.amp_flags and M.amp_flags(rest) or {})
+  return { kind = "amp", fresh = fresh, revive = t and concat(fresh, { "threads", "continue", t }) or fresh,
     note = (not t) and "thread not found, starts a new one" or nil }
 end
 
@@ -2396,15 +2449,11 @@ function M.session_by_label(label)
   return nil
 end
 
--- Open a template as a new session. Returns the session.create result, or nil + message.
-function M.template_open(name, fresh)
-  local tpl = M.load_template(name)
-  if M.session_by_label(tpl.name) then
-    return nil, string.format("A session named %q is already open; switch to it with ⌘K.", tpl.name)
-  end
-  -- a name a live pane already uses gets the session name in front (then -2, -3…)
-  local taken, sess = M.live_hub_names(), M.hub_slug(tpl.name)
-  local function hub(n)
+-- HUB(name) for launches in session SESSION_LABEL: a name a live pane already uses gets the
+-- session name in front (then -2, -3…).
+local function hub_namer(session_label)
+  local taken, sess = M.live_hub_names(), M.hub_slug(session_label or "")
+  return function(n)
     if not M.hub_valid(n) then n = M.hub_slug(n) end
     if n == "" then return n end
     local t = n
@@ -2414,6 +2463,94 @@ function M.template_open(name, fresh)
     taken[t] = true
     return t
   end
+end
+
+-- Start what rex_layout collected: LAUNCHES[i][j] in block BLOCK_IDS[i][j] of session SID,
+-- labelled programs first. Returns messages about warnings and skipped panes.
+local function launch_all(sid, block_ids, launches)
+  local messages = {}
+  -- Do not put guarded commands in initial_input: another copy may start while the session opens.
+  for _, labelled_first in ipairs({ true, false }) do
+    for i, list in ipairs(launches) do
+      for j, launch in ipairs(list) do
+        if launch.cmd and (launch.labelled ~= nil) == labelled_first then
+          local ok, detail = M.start_command(sid, block_ids[i][j],
+            launch.cmd, launch.labelled, launch.hold, M.agent_command(launch.cmd), launch.hub_name)
+          if detail then messages[#messages + 1] = (launch.label or "pane") .. ": " .. (ok and "warning: " or "skipped: ") .. detail end
+        end
+      end
+    end
+  end
+  return messages
+end
+
+-- Saved agents whose pane is gone, and the commands of the conversations still running.
+local function closed_and_running()
+  local snap = M.load_snap().panes
+  local live = M.live_block_ids()
+  local running, closed = {}, {}
+  for bid, e in pairs(snap) do
+    if type(e.revive) == "table" then
+      if live[bid] then running[M.join(e.revive)] = true
+      elseif AGENT_KINDS[e.kind] and type(e.fresh) == "table" and not list_eq(e.revive, e.fresh) then
+        closed[bid] = e
+      end
+    end
+  end
+  return closed, running
+end
+
+local function saved_epoch(s)
+  local y, mo, d, h, mi = tostring(s or ""):match("^(%d+)%-(%d+)%-(%d+) (%d+):(%d+)$")
+  if not y then return nil end
+  return os.time({ year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = tonumber(h), min = tonumber(mi), sec = 59 })
+end
+M.saved_epoch = saved_epoch
+
+-- Panes of template TPL whose agent went on in another conversation after the template was saved:
+-- a closed pane with the same tab label (when the template names its tab), pane label and folder
+-- ran a different conversation of the same program later. A conversation running now is left out.
+-- Returns { block = the template's block table, resume = newer command, seen, session, window }.
+function M.template_newer(tpl)
+  local saved = saved_epoch(tpl.saved_at)
+  if not saved then return {} end
+  local closed, running = closed_and_running()
+  local out = {}
+  local function visit(node, wlabel)
+    if not node then return end
+    if node.split then visit(node.split.before, wlabel); visit(node.split.after, wlabel); return end
+    local b = node.block
+    if not (b and b.resume and b.label) then return end
+    local prog = M.split(b.resume)[1]
+    local best
+    for _, e in pairs(closed) do
+      local cmd = M.join(e.revive)
+      if e.label == b.label and (wlabel == nil or e.window == wlabel) and e.cwd == expand_home(b.cwd or "")
+        and e.revive[1] == prog and (e.seen or 0) > saved and cmd ~= b.resume and not running[cmd]
+        and (not best or (e.seen or 0) > (best.seen or 0)) then
+        best = e
+      end
+    end
+    if best then
+      out[#out + 1] = { block = b, label = b.label, resume = M.join(best.revive), seen = best.seen,
+        session = best.session, window = best.window }
+    end
+  end
+  for _, w in ipairs(tpl.windows or {}) do visit(w.layout, w.label) end
+  return out
+end
+
+-- Open a template as a new session. Returns the session.create result, or nil + message.
+-- NEWEST: continue the newer conversations template_newer finds instead of the saved ones.
+function M.template_open(name, fresh, newest)
+  local tpl = M.load_template(name)
+  if M.session_by_label(tpl.name) then
+    return nil, string.format("A session named %q is already open; switch to it with ⌘K.", tpl.name)
+  end
+  if newest and not fresh then
+    for _, n in ipairs(M.template_newer(tpl)) do n.block.resume = n.resume end
+  end
+  local hub = hub_namer(tpl.name)
   local wins, launches = {}, {}
   for i, w in ipairs(tpl.windows or {}) do
     launches[i] = {}
@@ -2421,21 +2558,179 @@ function M.template_open(name, fresh)
   end
   local r, err = rex.call("session.create", { label = tpl.name, initial_windows = wins })
   if not r then error("session.create: " .. tostring(err), 0) end
-  r.messages = {}
-  -- Do not put guarded commands in initial_input: another copy may start while the session opens.
-  for _, labelled_first in ipairs({ true, false }) do
-    for i, list in ipairs(launches) do
-      for j, launch in ipairs(list) do
-        if launch.cmd and (launch.labelled ~= nil) == labelled_first then
-          local ok, detail = M.start_command(r.session_id, r.initial_windows[i].block_ids[j],
-            launch.cmd, launch.labelled, launch.hold, M.agent_command(launch.cmd), launch.hub_name)
-          if detail then r.messages[#r.messages + 1] = (launch.label or "pane") .. ": " .. (ok and "warning: " or "skipped: ") .. detail end
-        end
-      end
-    end
-  end
+  local ids = {}
+  for i, w in ipairs(r.initial_windows) do ids[i] = w.block_ids end
+  r.messages = launch_all(r.session_id, ids, launches)
   M.write_json(M.paths.last_template, { name = M.slug(name) }, "600")
   return r
+end
+
+
+-- ---- agy native resume hook ------------------------------------------------------------------
+
+M.paths.agy_hooks = env("REX_AGENTS_AGY_HOOKS", HOME .. "/.gemini/config/hooks.json")
+local AGY_HOOK_KEY = "rex-agents"
+
+function M.agy_hook_script()
+  local linked = HOME .. "/.config/rex/rex-agents/agy-resume-hook.sh"
+  if read_file(linked) then return linked end
+  return HERE .. "/agy-resume-hook.sh"
+end
+
+-- "installed", "absent", or "different" (our entry runs another command).
+function M.agy_hook_state()
+  local ok, d = pcall(M.read_json, M.paths.agy_hooks)
+  local mine = ok and type(d) == "table" and d[AGY_HOOK_KEY]
+  if not mine then return "absent" end
+  local pre = type(mine) == "table" and mine.PreInvocation
+  if type(pre) == "table" and pre[1] and pre[1].command == M.agy_hook_script() then return "installed" end
+  return "different"
+end
+
+-- Add (or with REMOVE, take out) rex-agents' PreInvocation hook in agy's hooks.json. Other
+-- hooks stay as they are; the file is backed up first.
+function M.agy_hook_install(remove)
+  local text = read_file(M.paths.agy_hooks)
+  local d = {}
+  if text then
+    local ok, parsed = pcall(M.read_json, M.paths.agy_hooks)
+    if not ok or type(parsed) ~= "table" then error("cannot read " .. M.paths.agy_hooks .. "; fix it first", 0) end
+    d = parsed
+    copy_file(M.paths.agy_hooks, M.paths.agy_hooks .. ".before-rex-agents")
+  end
+  if remove then
+    if d[AGY_HOOK_KEY] == nil then return "not installed" end
+    d[AGY_HOOK_KEY] = nil
+  else
+    d[AGY_HOOK_KEY] = { PreInvocation = { { type = "command", command = M.agy_hook_script(), timeout = 5 } } }
+  end
+  local dir = M.paths.agy_hooks:match("^(.*)/[^/]+$")
+  if dir then exec({ "mkdir", "-p", dir }) end
+  M.write_json(M.paths.agy_hooks, d, "600")
+  return remove and "removed" or "installed"
+end
+
+-- ---- closed agents ---------------------------------------------------------------------------
+
+-- Agents whose tab was closed while panes.json still holds their conversation (for keep_missing),
+-- grouped by the session and tab they were in, the most recently seen first. A conversation running
+-- in another pane now is not listed. KEY is the group's first block ID.
+function M.closed_agents()
+  local closed, running = closed_and_running()
+  -- a conversation saved in several closed panes is offered once, from the pane that saw it last
+  local latest = {}
+  for bid, e in pairs(closed) do
+    local cmd = M.join(e.revive)
+    local best = latest[cmd]
+    if not best or (e.seen or 0) > (closed[best].seen or 0) or ((e.seen or 0) == (closed[best].seen or 0) and bid < best) then
+      latest[cmd] = bid
+    end
+  end
+  local groups, by = {}, {}
+  for bid, e in pairs(closed) do
+    if not running[M.join(e.revive)] and latest[M.join(e.revive)] == bid then
+      local k = tostring(e.session_id or e.session) .. "\0" .. tostring(e.window)
+      local g = by[k]
+      if not g then
+        g = { session = e.session, session_id = e.session_id, window = e.window, panes = {}, seen = 0 }
+        by[k] = g
+        groups[#groups + 1] = g
+      end
+      g.panes[#g.panes + 1] = { block_id = bid, kind = e.kind, label = e.label, cwd = e.cwd, fresh = e.fresh,
+        revive = e.revive, hub_name = e.hub_name, seen = e.seen }
+      if (e.seen or 0) > g.seen then g.seen = e.seen or 0 end
+    end
+  end
+  for _, g in ipairs(groups) do
+    table.sort(g.panes, function(a, b) return a.block_id < b.block_id end) -- creation order
+    g.key = g.panes[1].block_id
+  end
+  table.sort(groups, function(a, b) if a.seen ~= b.seen then return a.seen > b.seen end return a.key < b.key end)
+  return groups
+end
+
+-- 1-3 panes side by side; more in two columns.
+local function stack(nodes, direction)
+  if #nodes == 1 then return nodes[1] end
+  local half = math.floor(#nodes / 2)
+  local before, after = {}, {}
+  for i, x in ipairs(nodes) do if i <= half then before[#before + 1] = x else after[#after + 1] = x end end
+  return { split = { direction = direction, ratio = half / #nodes,
+    before = stack(before, direction), after = stack(after, direction) } }
+end
+function M.grid(nodes)
+  if #nodes <= 3 then return stack(nodes, "horizontal") end
+  local n, left, right = math.ceil(#nodes / 2), {}, {}
+  for i, x in ipairs(nodes) do if i <= n then left[#left + 1] = x else right[#right + 1] = x end end
+  return { split = { direction = "horizontal", ratio = n / #nodes,
+    before = stack(left, "vertical"), after = stack(right, "vertical") } }
+end
+
+-- Reopen closed group KEY as a new tab with its conversations: in its session if that is still
+-- open (or one with its name), else in a new session with its name.
+function M.reopen_closed(key)
+  local g
+  for _, x in ipairs(M.closed_agents()) do if x.key == key then g = x end end
+  if not g then return nil, "Nothing to reopen: those agents are open again or no longer saved." end
+  local nodes = {}
+  for _, p in ipairs(g.panes) do
+    nodes[#nodes + 1] = { block = { label = p.label, cwd = p.cwd, cmd = M.join(p.fresh), resume = M.join(p.revive),
+      hub_name = p.hub_name } }
+  end
+  local target
+  for _, s in ipairs(M.sessions()) do if s.session_id == g.session_id then target = s end end
+  if not target and g.session then target = M.session_by_label(g.session) end
+  local launches = { {} }
+  local layout = rex_layout(M.grid(nodes), false, hub_namer(target and target.label or g.session), launches[1])
+  local label = (g.window and not is_default_window_label(g.window)) and g.window or nil
+  local sid, ids
+  if target then
+    local r, err = session_call("session.new_window", { session_id = target.session_id, window_label = label, layout = layout },
+      { target.session_id })
+    if not r then error("session.new_window: " .. tostring(err), 0) end
+    sid, ids = target.session_id, r.block_ids
+  else
+    local r, err = rex.call("session.create", { label = g.session, initial_windows = { { window_label = label, layout = layout } } })
+    if not r then error("session.create: " .. tostring(err), 0) end
+    sid, ids = r.session_id, r.initial_windows[1].block_ids
+  end
+  local messages = launch_all(sid, { ids }, launches)
+  -- the old entries are done: the watcher saves the new panes, and the group must not be offered again
+  local forgot = with_names_lock(function()
+    local snap = M.load_snap()
+    for _, p in ipairs(g.panes) do snap.panes[p.block_id] = nil end
+    M.write_json(M.paths.snap, snap, "600")
+    return true
+  end)
+  if not forgot then messages[#messages + 1] = "panes.json is busy; the closed entries go away after the next save" end
+  return { session_id = sid, session = target and target.label or g.session, window = label, panes = #nodes,
+    new_session = target == nil, messages = messages }
+end
+
+-- ---- move a tab ------------------------------------------------------------------------------
+
+-- Move tab WINDOW_ID of session SID, with its programs still running, to the session labelled NAME
+-- (created when there is none). Needs session.transfer_window (Rex 1.0).
+function M.move_tab(sid, window_id, name)
+  if type(name) ~= "string" or not name:match("%S") then error("a session name is needed", 0) end
+  local target, created = M.session_by_label(name), false
+  if target and target.session_id == sid then return nil, "The tab is already in " .. name .. "." end
+  if not target then
+    local r, err = rex.call("session.create", { label = name })
+    if not r then error("session.create: " .. tostring(err), 0) end
+    target, created = { session_id = r.session_id, label = name }, true
+  end
+  local r, err = session_call("session.transfer_window", { session_id = sid, window_id = window_id,
+    to_session_id = target.session_id, focus = true }, { sid, target.session_id })
+  if not r then
+    if created then session_call("session.destroy", { session_id = target.session_id }, { target.session_id }) end
+    if tostring(err):find("method_not_found", 1, true) then
+      return nil, "Rex could not move the tab: this Rex server is too old (needs session.transfer_window, Rex 1.0). "
+        .. "rex-agents tab-to-session copies a tab instead."
+    end
+    return nil, "Rex could not move the tab: " .. tostring(err)
+  end
+  return { session = name, session_id = target.session_id, created = created }
 end
 
 -- Claude conversations in this session that are mid-turn (closing would cut the turn off).

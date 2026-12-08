@@ -6,10 +6,17 @@
 --                                     after a Rex server restart, retype each saved command into its pane
 --   rex-agents template-save SESSION_ID [NAME] [--window WINDOW_ID]
 --                                     save a session's tabs (or one tab) as ~/.config/rex/templates/NAME.json
---   rex-agents template-open [NAME|--pick] [--fresh]
---                                     open a template as a new session (continues saved conversations unless --fresh)
+--   rex-agents template-open [NAME|--pick] [--fresh|--newest]
+--                                     open a template as a new session (continues saved conversations unless --fresh;
+--                                     --newest continues the conversations its panes went on to after it was saved)
 --   rex-agents park SESSION_ID [NAME] save as a template with conversations, then offer to close the session
 --   rex-agents template-list
+--   rex-agents closed [--json]         agents whose tab was closed, with their conversations, by session and tab
+--   rex-agents reopen [KEY|--pick]    reopen one of those as a new tab (its session, or a new one with its name)
+--   rex-agents move-tab SESSION_ID WINDOW_ID NAME
+--                                     move a tab, programs still running, to session NAME (Rex 1.0)
+--   rex-agents agy-hook [install|uninstall|status]
+--                                     the agy hook that reports agy conversations to Rex (agy_native_resume)
 --   rex-agents tab-to-session SESSION_ID WINDOW_ID NAME
 --                                     copy a tab into a new session NAME, resume commands typed but not run;
 --                                     close the old tab yourself, then: rex-agents start-pending NAME
@@ -30,11 +37,15 @@ rex-agents: remember what runs in each Rex pane and bring it back.
   rex-agents save
   rex-agents revive [--pick|--dry-run|--only IDS] [--save-first] [--pause]
   rex-agents template-save SESSION_ID [NAME] [--window WINDOW_ID]
-  rex-agents template-open [NAME|--pick] [--fresh]
+  rex-agents template-open [NAME|--pick] [--fresh|--newest]
   rex-agents park SESSION_ID [NAME]
   rex-agents template-list
+  rex-agents closed [--json]
+  rex-agents reopen [KEY|--pick]
+  rex-agents move-tab SESSION_ID WINDOW_ID NAME
   rex-agents tab-to-session SESSION_ID WINDOW_ID NAME
   rex-agents start-pending NAME
+  rex-agents agy-hook [install|uninstall|status]
   rex-agents status [--json]
   rex-agents verify [--against FILE]
 
@@ -159,6 +170,7 @@ end
 local function cmd_template_open(a)
   local name = positional(a)[1]
   local fresh = flag(a, "--fresh")
+  local newest = flag(a, "--newest")
   if flag(a, "--pick") or not name then
     local names = A.template_names()
     if #names == 0 then
@@ -170,6 +182,10 @@ local function cmd_template_open(a)
     for _, n in ipairs(names) do
       local ok, t = pcall(A.load_template, n)
       if ok and A.template_has_resume(t) then
+        local newer = #A.template_newer(t)
+        if newer > 0 then
+          rows[#rows + 1] = string.format("%s\tnewest\t%-24s continue newest conversations  (%d went on after %s)", n, n, newer, t.saved_at or "")
+        end
         rows[#rows + 1] = string.format("%s\tcontinue\t%-24s continue conversations  (parked %s)", n, n, t.saved_at or "")
       end
       if ok then rows[#rows + 1] = string.format("%s\tfresh\t%-24s fresh agents", n, n) end
@@ -179,9 +195,9 @@ local function cmd_template_open(a)
     if not sel or not sel[1] then return end
     local mode
     name, mode = sel[1]:match("^([^\t]*)\t([^\t]*)")
-    fresh = mode == "fresh"
+    fresh, newest = mode == "fresh", mode == "newest"
   end
-  local r, msg = A.template_open(name, fresh)
+  local r, msg = A.template_open(name, fresh, newest)
   if not r then
     print(msg)
     rex.sleep(2.5)
@@ -217,6 +233,56 @@ local function cmd_park(a)
     print("left open")
     rex.sleep(1.5)
   end
+end
+
+local function cmd_move_tab(a)
+  local p = positional(a)
+  if not p[3] then error("usage: rex-agents move-tab SESSION_ID WINDOW_ID NAME", 0) end
+  local r, msg = A.move_tab(p[1], p[2], p[3])
+  if not r then error(msg, 0) end
+  print(A.encode(r))
+end
+
+local function closed_row(g)
+  local names = {}
+  for _, p in ipairs(g.panes) do names[#names + 1] = (p.label and p.label ~= "shell") and p.label or p.kind end
+  return string.format("%s › %s  (%s; seen %s)", tostring(g.session or "?"), tostring(g.window or "tab"),
+    table.concat(names, ", "), os.date("%Y-%m-%d %H:%M", g.seen))
+end
+
+local function cmd_closed(a)
+  local groups = A.closed_agents()
+  if flag(a, "--json") then print(A.encode(groups)); return end
+  if #groups == 0 then print("No closed agents with saved conversations."); return end
+  for _, g in ipairs(groups) do print(g.key .. "  " .. closed_row(g)) end
+end
+
+local function cmd_reopen(a)
+  local key = positional(a)[1]
+  if flag(a, "--pick") or not key then
+    local rows = {}
+    for _, g in ipairs(A.closed_agents()) do rows[#rows + 1] = g.key .. "\t" .. closed_row(g) end
+    if #rows == 0 then print("No closed agents with saved conversations."); rex.sleep(2); return end
+    local sel = fzf(rows, { "--reverse", "--prompt=reopen> ", "--with-nth=2..", "--delimiter=\t",
+      "--header=enter: reopen as a tab · esc: cancel" })
+    if not sel or not sel[1] then return end
+    key = sel[1]:match("^([^\t]*)")
+  end
+  local r, msg = A.reopen_closed(key)
+  if not r then print(msg); return end
+  print(string.format("reopened %d %s in %s%s", r.panes, r.panes == 1 and "agent" or "agents", tostring(r.session),
+    r.new_session and " (new session)" or ""))
+  for _, m in ipairs(r.messages or {}) do print(m) end
+end
+
+local function cmd_agy_hook(a)
+  local sub = positional(a)[1] or "status"
+  if sub == "install" then print(A.agy_hook_install(false) .. ": " .. A.paths.agy_hooks)
+  elseif sub == "uninstall" then print(A.agy_hook_install(true) .. ": " .. A.paths.agy_hooks)
+  elseif sub == "status" then
+    print("hook: " .. A.agy_hook_state() .. " (" .. A.paths.agy_hooks .. ")")
+    print("agy_native_resume: " .. tostring(A.config.agy_native_resume))
+  else error("usage: rex-agents agy-hook [install|uninstall|status]", 0) end
 end
 
 local function cmd_tab_to_session(a)
@@ -334,6 +400,10 @@ local cmds = {
   ["template-list"] = function() for _, n in ipairs(A.template_names()) do print(n) end end,
   ["tab-to-session"] = cmd_tab_to_session,
   ["start-pending"] = cmd_start_pending,
+  ["move-tab"] = cmd_move_tab,
+  closed = cmd_closed,
+  reopen = cmd_reopen,
+  ["agy-hook"] = cmd_agy_hook,
   status = cmd_status,
   verify = cmd_verify,
 }

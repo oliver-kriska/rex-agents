@@ -55,11 +55,11 @@ Templates are hand-editable JSON. For example:
 - Optional `hub_name` takes effect only with `hub = true`; template-open resolves collisions using a session prefix or another unique name.
 - Saving matches existing template panes by their ordinary labels to preserve handwritten commands/hold for unrecognised programs. This is separate from the **Labelled programs** config feature.
 - Session templates use the session name by default. `--window WINDOW_ID` uses the tab name; a default Rex tab name falls back to a pane's cwd basename. Filenames use lowercase slugs.
-- `template-open NAME` prefers `resume`; `--fresh` uses `cmd`. The template's `name` determines the new session label. A duplicate name is refused.
+- `template-open NAME` prefers `resume`; `--fresh` uses `cmd`; `--newest` replaces a pane's `resume` with a newer conversation from `panes.json`: a closed pane with the same tab label, pane label, folder and program, seen after the template's `saved_at` and not running anywhere now. The template's `name` determines the new session label. A duplicate name is refused.
 - Labelled commands start first; other commands follow layout order. Guarded commands are not pretyped before duplicate/idle checks. An already-running labelled program leaves its new pane empty.
 - Park saves before asking to close. The default is No. It rechecks the tiled panes immediately before closing. If a saved program has returned to the shell, Park keeps the session open unless it can confirm that the program exited. Agreeing to stop Claude covers the busy **conversation in that pane**, not a particular message. Park can't detect a new turn within the same already-acknowledged conversation, Amp turns or arbitrary background jobs.
 
-**Move a running tab** with `rex window move -s SOURCE WINDOW_ID --to DESTINATION` (Rex server preview.24+). It moves the existing panes, processes and scrollback into another session without stopping anything. **Park** is for closing a whole project and continuing it later. **Copy** is for staging a separate layout while leaving the original alone.
+**Move a running tab** with **Agents: Move Tab to Session** or `rex-agents move-tab SESSION_ID WINDOW_ID NAME` (Rex 1.0+, `session.transfer_window`), which creates the session NAME when there is none; or with `rex window move -s SOURCE WINDOW_ID --to DESTINATION` into an existing session. Panes, processes and scrollback move without stopping anything. **Park** is for closing a whole project and continuing it later. **Copy** is for staging a separate layout while leaving the original alone.
 
 To copy one tab without closing the original:
 
@@ -128,14 +128,20 @@ Those are the defaults. Set a key to `false` to disable its binding while keepin
 ## Recognition and status
 
 - rex-agents recognises Claude when the basename of `argv[0]` is `claude`. Rex's foreground `name` and the native resume record's `owner.name` can instead be a version such as `2.1.332`. IDs come from `~/.claude/sessions/<pid>.json`, including relaunched descendants up to two levels down. Supported flags come from argv or `CLAUDE_CODE_RELAUNCH_RESUME_HINT_FLAGS`; prompt/conversation-selector flags are removed before adding the saved ID. Print-mode processes are not separately excluded, but `-p`/`--print` is removed on restore. The parser cannot anticipate every future value-taking flag.
-- Interactive Amp IDs come from open `threads/T-….log` files via `lsof`. Without an ID it starts plain `amp`, with a picker warning. Original interactive launch flags are not retained. Runner/orb modes replay saved arguments.
-- Antigravity CLI (`agy`) conversation IDs come from its open `~/.gemini/antigravity-cli/brain/<id>` folder via `lsof` (the newest by modification time if several are open), else from `--conversation`/`-r`/`--resume` in its argv. Its flags are kept except the conversation selectors, `-c`/`--continue`, `-i`/`--prompt-interactive` and `--new-project`; Revive adds `--conversation ID`. Print mode (`-p`, `--print`, `--prompt`) and subcommands are not recorded. Rex has no native resume record for agy, so Revive handles it on every server, as for Amp. Park cannot tell whether agy is mid-turn.
+- Interactive Amp IDs come from open `threads/T-….log` files via `lsof`. Without an ID it starts plain `amp` (with its options), with a picker warning. Interactive options such as `--mode`, `--model`, `--effort`, `--features`/`--fast`, `--visibility`, `--settings-file`, `--mcp-config` and the `--[no-]ide`/`--[no-]notifications` switches are kept (`amp_flags = false` drops them); prompts, labels and execute-mode options are not. Runner/orb modes replay saved arguments.
+- Antigravity CLI (`agy`) conversation IDs come from its open `~/.gemini/antigravity-cli/brain/<id>` folder via `lsof` (the newest by modification time if several are open), else from `--conversation`/`-r`/`--resume` in its argv. Its flags are kept except the conversation selectors, `-c`/`--continue`, `-i`/`--prompt-interactive` and `--new-project`; Revive adds `--conversation ID`. Print mode (`-p`, `--print`, `--prompt`) and subcommands are not recorded. agy has no Rex native resume hook of its own, so by default Revive handles it on every server, as for Amp. See [agy native resume](#agy-native-resume-experimental). Park cannot tell whether agy is mid-turn.
 - Viewers replay their basename and argv through PATH, not their original absolute executable path. They do not add conversation discovery for unsupported agents.
 - Foreground shells, unrecognised programs and floating panes are not recorded as agents.
 - States include `running`, `not running`, `busy (different program)`, `cannot resume: REASON`, `pane missing`, and `already running (…)`. With hub enabled the additional name state is explained in [names-json.md](names-json.md).
 - `verify` checks commands, helper fields, watcher health and save age. `--against FILE` also reports lost entries and changed commands. Closed panes/exited programs warn; a previously saved pane still running but no longer recognised errors. Errors exit 1; warnings alone do not.
 
 Report agent and Rex versions when recognition breaks. Do not post complete state files, process environments or sensitive argv.
+
+## agy native resume (experimental)
+
+`rex-agents agy-hook install` adds a `PreInvocation` hook to `~/.gemini/config/hooks.json` (backing the file up to `hooks.json.before-rex-agents`; other hooks stay). Each time agy starts a turn the hook reports `agy --conversation ID` and agy's folder to Rex over the Program Resume Protocol (OSC 7577, signed with the pane's `OSC7577_TOKEN`). It reads only the conversation IDs from agy's hook input, skips subagent conversations, and prints `{}` for agy.
+
+Rex keeps such a report untrusted until `agy_native_resume = true`: then the rex-agents actions add the trust rule `resume.trust.rex_agents_agy` (`agy --conversation <uuid>`) when Rex loads its config, Rex restores agy itself after a server restart, and Revive leaves that pane to Rex like Claude. Untrusted reports change nothing: Revive still brings agy back. The restored command has no other agy flags. `rex-agents agy-hook status` shows both settings; `agy-hook uninstall` removes the hook.
 
 ## Files and setup
 

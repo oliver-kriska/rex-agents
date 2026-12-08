@@ -58,4 +58,8 @@ return {
   -- revive_pre_native_claude = false,
   -- Record and revive the Antigravity CLI (agy) with its open conversation (default true).
   -- agy = false,
+  -- Experimental: let Rex restore agy itself (after: rex-agents agy-hook install; Rex 1.0+).
+  -- agy_native_resume = true,
+  -- Keep Amp's interactive options (--mode, --model, …) when it is started again (default true).
+  -- amp_flags = false,
 }

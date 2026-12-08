@@ -160,6 +160,156 @@ do
   A.exec, A.argv, A.proc_env, A.config.hub = real_exec, real_argv, real_env, hub
 end
 
+-- Amp launch options, the agy native policy, closed agents, newer template conversations, move-tab
+do
+  local cases = {
+    { { "--mode", "ultra", "--fast", "threads", "continue", "T-1" }, { "--mode", "ultra", "--fast" } },
+    { { "-m", "low", "--model=openai/x", "--no-ide", "--label", "l", "--title", "t" }, { "-m", "low", "--model=openai/x", "--no-ide" } },
+    { { "--dangerously-allow-all", "--visibility", "private", "--", "--mode", "x" }, { "--dangerously-allow-all", "--visibility", "private" } },
+    { { "--fast=true", "--last" }, {} },
+  }
+  for i, c in ipairs(cases) do check("amp_flags " .. i, A.amp_flags(c[1]), c[2]) end
+
+  local real_argv, real_env, hub = A.argv, A.proc_env, A.config.hub
+  A.config.hub = false
+  A.proc_env = function() return nil end
+  A.argv = function() return { "amp", "--mode", "ultra", "threads", "continue", "T-01a05842-667a-70ab-89de-e50c2f667899" } end
+  local e = A.classify({ fg = "amp", pid = 42 })
+  check("amp keeps its mode", e and { e.fresh, e.revive }, { { "amp", "--mode", "ultra" },
+    { "amp", "--mode", "ultra", "threads", "continue", "T-01a05842-667a-70ab-89de-e50c2f667899" } })
+  A.config.amp_flags = false
+  e = A.classify({ fg = "amp", pid = 42 })
+  check("amp_flags = false keeps the old commands", e and e.fresh, { "amp" })
+  A.config.amp_flags = true
+  A.argv, A.proc_env, A.config.hub = real_argv, real_env, hub
+
+  local untrusted = { record = { trusted = false, program = "agy" } }
+  check("untrusted agy report: Revive still brings agy back", A.native_recovery_reason({ kind = "agy" }, untrusted), nil)
+  check("trusted agy report: Rex restores it", A.native_recovery_reason({ kind = "agy" },
+    { record = { trusted = true, program = "agy" } }) ~= nil, true)
+  check("saved untrusted agy report", A.native_recovery_reason({ kind = "agy", native = untrusted }, { state = "no_record" }), nil)
+  check("untrusted Claude report still withholds", A.native_recovery_reason({ kind = "claude" }, untrusted) ~= nil, true)
+
+  -- closed agents and newer conversations
+  local tmp = assert(A.exec({ "mktemp", "-d" })).stdout:gsub("%s+$", "")
+  local saved = { load_snap = A.load_snap, live = A.live_block_ids, sessions = A.sessions, by_label = A.session_by_label,
+    start = A.start_command, state = A.paths.state, snap = A.paths.snap, call = rex.call, live_hub = A.live_hub_names,
+    load_template = A.load_template, last = A.paths.last_template }
+  A.paths.state, A.paths.snap, A.paths.last_template = tmp, tmp .. "/panes.json", tmp .. "/last.json"
+  local t0 = A.saved_epoch("2026-12-04 08:43")
+  local c1, c2, c3 = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "33333333-3333-3333-3333-333333333333"
+  local function claude(id, extra)
+    local x = { kind = "claude", fresh = { "claude" }, revive = { "claude", "--resume", id }, cwd = "/p/app",
+      session = "Work", session_id = "session:w", window = "mobile", label = "server", seen = t0 + 100 }
+    for k, v in pairs(extra or {}) do x[k] = v end
+    return x
+  end
+  local panes = {
+    ["block:1"] = claude(c1),
+    ["block:2"] = claude(c2, { label = "client", seen = t0 + 50 }),
+    ["block:3"] = { kind = "claude", fresh = { "claude" }, revive = { "claude" }, session = "Work", window = "mobile", seen = t0 + 9 },
+    ["block:4"] = claude(c3, { window = "other", seen = t0 + 200 }),
+    ["block:5"] = claude(c3, { window = "live" }),
+    ["block:6"] = { kind = "services", fresh = { "x" }, revive = { "y" }, session = "Work", window = "mobile", seen = t0 },
+  }
+  A.load_snap = function() local f = A.read_json(A.paths.snap); return f end
+  A.write_json(A.paths.snap, { panes = panes }, "600")
+  A.live_block_ids = function() return { ["block:5"] = true } end
+  A.live_hub_names = function() return {} end
+  check("conversation running elsewhere is not closed", #A.closed_agents(), 1)
+  A.live_block_ids = function() return {} end
+  local groups = A.closed_agents()
+  check("closed agents by session and tab, newest first", { #groups, groups[1].window, groups[2].window, #groups[2].panes },
+    { 2, "other", "mobile", 2 })
+  check("closed group key is its first block", groups[2].key, "block:1")
+
+  local tpl = { name = "Work", saved_at = "2026-12-04 08:43", windows = { { label = "mobile", layout = { split = {
+    direction = "horizontal", before = { block = { label = "server", cwd = "/p/app", cmd = "claude", resume = "claude --resume " .. c3 } },
+    after = { block = { label = "client", cwd = "/p/app", cmd = "claude", resume = "claude --resume " .. c2 } } } } } } }
+  local newer = A.template_newer(tpl)
+  check("newer conversation for the same tab, pane and folder", { #newer, newer[1].label, newer[1].resume },
+    { 1, "server", "claude --resume " .. c1 })
+  tpl.saved_at = "2026-12-05 08:43"
+  check("conversations older than the template are not newer", #A.template_newer(tpl), 0)
+  tpl.saved_at = "2026-12-04 08:43"
+  A.live_block_ids = function() return { ["block:9"] = true } end
+  panes["block:9"] = claude(c1, { label = "elsewhere" })
+  A.write_json(A.paths.snap, { panes = panes }, "600")
+  check("a newer conversation running now is left alone", #A.template_newer(tpl), 0)
+  panes["block:9"] = nil
+  A.write_json(A.paths.snap, { panes = panes }, "600")
+  A.live_block_ids = function() return {} end
+
+  local calls, launched = {}, {}
+  rex.call = function(method, params)
+    calls[#calls + 1] = { method, params }
+    if method == "session.create" then
+      local ids = {}
+      local function count(n) if n.block then ids[#ids + 1] = "new:" .. #ids else count(n.split.before); count(n.split.after) end end
+      for _, w in ipairs(params.initial_windows or {}) do count(w.layout) end
+      return { session_id = "session:new", initial_windows = { { block_ids = ids } } }
+    end
+    if method == "session.new_window" then return { window_id = "window:n", block_ids = { "nb1", "nb2" } } end
+    if method == "session.transfer_window" then
+      if params.window_id == "window:bad" then return nil, "method not found" end
+      return { revision = 1, to_revision = 1 }
+    end
+    return {}
+  end
+  A.start_command = function(_, bid, line) launched[#launched + 1] = bid .. " " .. line; return true end
+  A.load_template = function() return tpl end
+  A.session_by_label = function() return nil end
+  A.template_open("work", false, true)
+  check("--newest continues the newer conversation", launched, { "new:0 claude --resume " .. c1, "new:1 claude --resume " .. c2 })
+
+  launched, calls = {}, {}
+  A.sessions = function() return { { session_id = "session:w", label = "Work" } } end
+  local r = A.reopen_closed("block:1")
+  check("reopen adds a tab to the open session", { calls[1][1], calls[1][2].session_id, calls[1][2].window_label, r.panes },
+    { "session.new_window", "session:w", "mobile", 2 })
+  check("reopen starts both conversations", launched, { "nb1 claude --resume " .. c1, "nb2 claude --resume " .. c2 })
+  check("reopened entries are forgotten", { A.load_snap().panes["block:1"], A.load_snap().panes["block:4"] ~= nil }, { nil, true })
+  check("reopen of a group already reopened", select(2, A.reopen_closed("block:1")) ~= nil, true)
+  A.sessions = function() return {} end
+  calls = {}
+  r = A.reopen_closed("block:4")
+  check("reopen without its session creates one with its name", { calls[1][1], calls[1][2].label, r.new_session },
+    { "session.create", "Work", true })
+
+  check("grid of 1", A.grid({ "a" }), "a")
+  local g4 = A.grid({ "a", "b", "c", "d" })
+  check("grid of 4 is two columns", { g4.split.direction, g4.split.before.split.direction }, { "horizontal", "vertical" })
+
+  calls = {}
+  A.session_by_label = function(n) if n == "Dest" then return { session_id = "session:d", label = "Dest" } end end
+  r = A.move_tab("session:w", "window:1", "Dest")
+  check("move-tab into an open session", { calls[1][1], calls[1][2].to_session_id, r.created }, { "session.transfer_window", "session:d", false })
+  calls = {}
+  local ok, msg = A.move_tab("session:w", "window:bad", "Brand new")
+  check("failed move removes the session it made", { ok, calls[1][1], calls[3][1], msg:find("could not", 1, true) ~= nil },
+    { nil, "session.create", "session.destroy", true })
+  check("move-tab to its own session", select(2, A.move_tab("session:d", "window:1", "Dest")), "The tab is already in Dest.")
+
+  -- agy hook in hooks.json
+  local hooks = A.paths.agy_hooks
+  A.paths.agy_hooks = tmp .. "/gemini/hooks.json"
+  check("agy hook absent", A.agy_hook_state(), "absent")
+  A.agy_hook_install(false)
+  check("agy hook installed", A.agy_hook_state(), "installed")
+  A.write_json(A.paths.agy_hooks, { hub = { Stop = { { type = "command", command = "hub" } } },
+    ["rex-agents"] = A.read_json(A.paths.agy_hooks)["rex-agents"] }, "600")
+  A.agy_hook_install(true)
+  local after = A.read_json(A.paths.agy_hooks)
+  check("uninstall keeps other hooks", { after["rex-agents"], after.hub.Stop[1].command }, { nil, "hub" })
+  check("uninstall again", A.agy_hook_install(true), "not installed")
+  A.paths.agy_hooks = hooks
+
+  A.load_snap, A.live_block_ids, A.sessions, A.session_by_label, A.start_command = saved.load_snap, saved.live, saved.sessions, saved.by_label, saved.start
+  A.paths.state, A.paths.snap, rex.call, A.live_hub_names = saved.state, saved.snap, saved.call, saved.live_hub
+  A.load_template, A.paths.last_template = saved.load_template, saved.last
+  A.exec({ "rm", "-rf", tmp })
+end
+
 do
   local hub, prompt = A.config.hub, A.config.resume_prompt
   local text = "Check the team's inbox; $(echo unsafe)"
