@@ -30,5 +30,5 @@ body="pid=$pid:time=$(date +%s):argv=$(b64 agy),$(b64 --conversation),$(b64 "$id
 case "$cwd" in /*) body="$body:cwd=$(b64 "$cwd")" ;; esac
 # printf is a shell builtin, so the token never shows in the process list
 mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-64)
-printf '\033]7577;%s:mac=%s\033\\' "$body" "$mac" > "$tty" 2>/dev/null
+printf '\033]7577;%s:mac=%s\033\134' "$body" "$mac" > "$tty" 2>/dev/null
 exit 0
