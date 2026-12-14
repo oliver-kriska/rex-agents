@@ -11,14 +11,17 @@ mise install
 make check
 ```
 
+If you already have Luacheck 1.2.0 installed through mise, run `mise install --force http:luacheck` after a rock pin changes. A regular install reuses the old dependencies because the Luacheck version hasn't changed.
+
 `make check` selects pinned tools via `mise exec`; shell activation is unnecessary. It runs ShellCheck, Luacheck (Lua 5.1 globals), actionlint, unit tests, isolated setup/uninstall tests, Homebrew style and the packaging test. It does not load the real watcher, access live Rex sessions, change taps or install rex-agents.
 
 CI installs/caches these tools using SHA-pinned `jdx/mise-action`, then calls the same command. A strict Homebrew metadata audit runs separately in a disposable CI tap. Neither that audit nor the packaging test fetches the release tarball or proves its checksum; the [release install check](../RELEASING.md#4-test-the-stable-formula) does.
 
 ## Tool versions
 
-- `.tool-versions`: Lua **5.4.9**, ShellCheck **0.11.0**, actionlint **1.7.12**. The `aqua:` names select prebuilt binaries through mise; plain asdf needs equivalent plugins.
-- `mise.toml`: source archives and SHA-256 digests for Luacheck **1.2.0** (no macOS binary) and LuaRocks **3.13.0**. Also pins argparse **0.7.1-1**, LuaFileSystem **1.8.0-1** and test-only dkjson **2.8-2**. Installation options need TOML rather than version-only rows.
+- `.tool-versions`: Lua **5.4.9**, ShellCheck **0.12.0**, actionlint **1.7.12**. The `aqua:` names select prebuilt binaries through mise; plain asdf needs equivalent plugins.
+- `mise.toml`: source archives and SHA-256 digests for Luacheck **1.2.0** (no macOS binary) and LuaRocks **3.13.0**. Also pins argparse **0.7.2-1**, LuaFileSystem **1.9.0-1** and test-only dkjson **2.11-1**. Installation options need TOML rather than version-only rows.
+- Keep Lua on 5.4 until [Luacheck releases Lua 5.5 support](https://github.com/lunarmodules/luacheck/issues/140). Luacheck 1.2.0 reassigns a loop variable, which Lua 5.5 rejects at startup.
 - Lua builds from source. A first install needs a C compiler and network. The Lua plugin's optional LuaRocks copy is not used by these checks.
 - `.miserc.toml` stops parent-directory config discovery; a parent `.tool-versions` cannot supply project tools. User-global mise settings still apply.
 

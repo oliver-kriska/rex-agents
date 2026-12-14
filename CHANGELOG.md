@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## v0.4.1 (2026-12-14)
+
+This patch updates development tools and CI only. The installed extension is identical to v0.4.0. If you're already running v0.4.0, you can skip this upgrade.
+
+- CI now uses mise 2026.12.7 and mise-action 5.6.1. Local checks and CI use ShellCheck 0.12.0, argparse 0.7.2-1, LuaFileSystem 1.9.0-1 and dkjson 2.11-1.
+- Lua stays at 5.4.9 because [Luacheck 1.2.0 fails to start on Lua 5.5](https://github.com/lunarmodules/luacheck/issues/140). If you develop rex-agents, run `mise install` and then `mise install --force http:luacheck` to refresh the pinned Lua packages.
+
 ## v0.4.0 (2026-12-14)
 
 **Closed a tab by mistake? Press ⌘⇧T.** Rex Undo Close brings back the original processes. Once Undo expires, use **Agents: Reopen Closed Agents** (`rex-agents closed`, `rex-agents reopen KEY`) to continue saved conversations in a new tab. If only one of three agents fails to start, you can retry just that one.

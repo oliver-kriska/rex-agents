@@ -30,8 +30,8 @@ postinstall = '''
 set -eu
 cd "$MISE_TOOL_INSTALL_PATH"
 rocks="$(mise -C "$MISE_CONFIG_ROOT" where http:luarocks)/bin/luarocks"
-"$rocks" --tree="$MISE_TOOL_INSTALL_PATH" install argparse 0.7.1-1 --deps-mode=none
-"$rocks" --tree="$MISE_TOOL_INSTALL_PATH" install luafilesystem 1.8.0-1 --deps-mode=none
-"$rocks" --tree="$MISE_TOOL_INSTALL_PATH" install dkjson 2.8-2 --deps-mode=none
+"$rocks" --tree="$MISE_TOOL_INSTALL_PATH" install argparse 0.7.2-1 --deps-mode=none
+"$rocks" --tree="$MISE_TOOL_INSTALL_PATH" install luafilesystem 1.9.0-1 --deps-mode=none
+"$rocks" --tree="$MISE_TOOL_INSTALL_PATH" install dkjson 2.11-1 --deps-mode=none
 "$rocks" --tree="$MISE_TOOL_INSTALL_PATH" make "rockspecs/luacheck-$MISE_TOOL_VERSION-1.rockspec" --deps-mode=none
 '''

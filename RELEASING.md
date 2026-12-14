@@ -91,8 +91,10 @@ in `.tool-versions` and `mise.toml` deliberately. To bump the registry-backed to
 upgrading user-global tools or the checksum-pinned source archives:
 
 ```sh
-mise upgrade --bump --pin --no-global lua aqua:koalaman/shellcheck aqua:rhysd/actionlint
+mise upgrade --bump --pin --no-global aqua:koalaman/shellcheck aqua:rhysd/actionlint
 ```
+
+Review Lua separately: [Luacheck 1.2.0 requires Lua 5.4 or earlier](https://github.com/lunarmodules/luacheck/issues/140).
 
 For LuaRocks or Luacheck, update the version and checksum together in `mise.toml`, using the
 digest of the upstream archive. Review the pinned argparse, LuaFileSystem and dkjson rock
