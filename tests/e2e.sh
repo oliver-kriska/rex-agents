@@ -350,11 +350,16 @@ wait_for "$CONTROL" revive 'press any key'
 rx send-key -s "$CONTROL" -b "$PICKER" space
 [ ! -s "$T/events.txt" ] || fail "native fallback cancellation started work"
 ok "action falls back to real fzf with UI reason $UI_REASON"
+cp "$P" "$T/before-invalid.json"
+for arg in --dryrun --only --unknown; do
+  if "$RA" revive --save-first "$arg" >"$T/invalid.txt" 2>&1; then fail "revive accepted $arg"; fi
+done
+cmp "$P" "$T/before-invalid.json" || fail "invalid arguments triggered a save"
 "$RA" revive --only '' >/dev/null
 "$RA" revive --only block:unknown >/dev/null
 [ ! -s "$T/events.txt" ] || fail "empty/unknown --only started work"
 PROJ_ID=$(rx ls --json | jq -r '.sessions[] | select(.label == "Proj") | .session_id')
-"$RA" revive --only "services:$PROJ_ID" >/dev/null
+"$RA" revive --only="services:$PROJ_ID" >/dev/null
 [ "$(cat "$T/events.txt")" = services ] || fail "--only service selector started an agent"
 : >"$T/events.txt"
 rx kill "$CONTROL"
@@ -870,13 +875,17 @@ cat >"$T/slow-save.lua" <<EOF
 package.path = "$ROOT/?.lua;" .. package.path
 local A = require("rex-agents.core")
 local snapshot = A.snapshot
+local scans = 0
 A.snapshot = function()
   local views = snapshot()
+  scans = scans + 1
+  if scans > 1 then return views end
   local f = assert(io.open("$T/scan-ready", "w")); f:close()
   rex.sleep(12)
   return views
 end
 assert(A.save().panes)
+assert(scans == 2, "stale full scan must retry once")
 EOF
 rx 'do' "$T/slow-save.lua" >"$T/slow-save.txt" &
 SCAN_PID=$!
@@ -889,7 +898,7 @@ STAMP=$(python3 -c 'import time; print(time.monotonic())')
 assert_published "During Scan" agent
 DB=$(bid_of "During Scan" agent)
 DP=$(jq -r --arg b "$DB" '.blocks[$b].pids[0]' "$N")
-# A second full save must preserve the watermark needed by the first, older scan.
+# A second full save must invalidate the older scan.
 "$RA" save >/dev/null
 wait "$SCAN_PID"
 jq -e --arg b "$DB" --argjson pid "$DP" '.blocks[$b].pids | index($pid) != null' "$N" >/dev/null || fail "slow scan lost publication"
@@ -990,7 +999,12 @@ REX_AGENTS_CONFIG="$T/plain.lua" "$RA" save >/dev/null
 [ ! -e "$N" ] || fail "opting out must remove names.json"
 jq -e '[.panes[] | has("hub_name")] | all(. == false)' "$P" >/dev/null || fail "hub names saved without opt-in"
 PLAIN=$(rx ls --json | jq -r '.sessions[] | select(.label == "Plain") | .session_id')
-REX_AGENTS_CONFIG="$T/plain.lua" "$RA" template-save "$PLAIN" plain >/dev/null
+cp "$T/templates/plain.json" "$T/before-replace.json"
+if REX_AGENTS_CONFIG="$T/plain.lua" "$RA" template-save "$PLAIN" plain >"$T/replace.txt" 2>&1; then fail "slug collision overwritten"; fi
+grep -q -- '--replace' "$T/replace.txt" || fail "slug collision should explain how to replace"
+cmp "$T/before-replace.json" "$T/templates/plain.json" || fail "conflict changed saved template"
+REX_AGENTS_CONFIG="$T/plain.lua" "$RA" template-save "$PLAIN" plain --replace >/dev/null
+cmp "$T/before-replace.json" "$T/templates/plain.json.bak" || fail "missing original template backup"
 if grep -q hub_name "$T/templates/plain.json"; then fail "hub metadata saved without opt-in"; fi
 ok "hub opt-out: commands, status, verify, revive, templates and names.json"
 
@@ -1060,33 +1074,33 @@ wait_for Agy gy "argv: \[--model\] \[gm\] \[--conversation\] \[$GY_ID\]"
 wait_for Agy gy "^hub=gy$"
 ok "agy: flags and open conversation saved, print mode skipped, Revive continues it with its hub name"
 
-# ---- move-tab: the tab and its programs go to another session (session.transfer_window, Rex 1.0);
-# an older server refuses and leaves no empty session behind. Then Reopen Closed Agents.
+# ---- A live agent tab and a spare tab to keep its session open during Move Tab and Undo.
 cat >"$T/mover.lua" <<EOF
-assert(rex.call("session.create", { label = "Mover", initial_windows = {
+assert(rex.call("session.create", { label = rex.args.label, initial_windows = {
   { window_label = "keep", layout = { block = { flavor = "com.superlogical.terminal.shell", label = "stay",
       options = { cwd = "$T/w/plain" } } } },
   { window_label = "go", layout = { block = { flavor = "com.superlogical.terminal.shell", label = "mv",
       options = { cwd = "$T/w/plain", initial_input = "claude\r" } } } } } }))
 EOF
-rx 'do' "$T/mover.lua" >/dev/null
-wait_for Mover mv "^session "
-MV_SID=$(pane Mover mv | sed -n 's/^session //p' | head -1)
-MSID=$(rx ls --json | jq -r '.sessions[] | select(.label == "Mover") | .session_id')
-MWIN=$(rx window ls -s "$MSID" --json | jq -r '.windows[1].window_id')
-if rx api ls 2>/dev/null | grep -q session.transfer_window; then
-  "$RA" move-tab "$MSID" "$MWIN" Dest >/dev/null || fail "move-tab"
-  wait_for Dest mv "^session $MV_SID"
-  pane Dest mv | grep -q "^FAKE" && fail "move-tab must not start the program again"
-  [ "$(rx window ls -s "$MSID" --json | jq '.windows | length')" = 1 ] || fail "move-tab leaves the other tab"
-  ok "move-tab: tab moved to a new session with its program still running"
-else
+live_tab() {
+  rx 'do' "$T/mover.lua" label="$1" >/dev/null
+  wait_for "$1" mv "^session "
+  MSID=$(rx ls --json | jq -er --arg l "$1" '.sessions[] | select(.label == $l) | .session_id')
+  MWIN=$(rx window ls -s "$MSID" --json | jq -er '.windows[1].window_id')
+  MBID=$(bid_of "$MSID" mv)
+  MPID=$(rx block call -s "$MSID" -b "$MBID" process | jq -e '.foreground | select(.name == "claude") | .pid')
+}
+
+# Exercise the refusal before any upgrade; run the native cases on the final server below.
+if ! rx api ls 2>/dev/null | grep -q 'session\.transfer_window'; then
+  live_tab Mover
   ! "$RA" move-tab "$MSID" "$MWIN" Dest >"$T/move.txt" 2>&1 || fail "move-tab on a server without transfer_window"
   grep -q "could not move the tab" "$T/move.txt" || { cat "$T/move.txt"; fail "move-tab explains the refusal"; }
   [ -z "$(rx ls --json | jq -r '.sessions[] | select(.label == "Dest") | .session_id')" ] || fail "move-tab removes the session it made"
   ok "move-tab: refused on a server without session.transfer_window, no empty session left"
 fi
 
+# ---- Reopen Closed Agents
 cat >"$T/closer.lua" <<EOF
 assert(rex.call("session.create", { label = "Closer", initial_windows = {
   { window_label = "C", layout = { split = { direction = "horizontal", ratio = 0.5,
@@ -1210,9 +1224,16 @@ EOF
 
   perl -0pi -e 's/^  hub = true,\n/  hub = true,\n  agy_native_resume = true,\n/m' "$T/local.lua"
   grep -q "agy_native_resume = true" "$T/local.lua" || fail "agy hook: config edit"
+  sed -i '' 's/^  viewers =/  native_viewers =/' "$T/local.lua"
   stop_server
   start_server
   an_idle "rule loaded"
+  printf '{"name":"ViewerNative","windows":[{"layout":{"block":{"label":"bt","cwd":"%s","cmd":"btop"}}}]}\n' "$T/w/plain" >"$T/templates/native.json"
+  ura template-open native >/dev/null
+  wait_for ViewerNative bt '^FAKE btop'
+  i=0; until ura save >/dev/null && jq -e '.panes[] | select(.session == "ViewerNative") | .native.record.trusted' "$UP" >/dev/null; do
+    i=$((i + 1)); [ $i -lt 15 ] || { jq '.panes[] | select(.session == "ViewerNative")' "$UP"; fail "native viewer detection"; }; sleep 0.2
+  done
   rx send -s AgyNative -b "$(bid_of AgyNative an)" "FAKE_AGY_HOOK='$HOOK' agy --conversation $AN_ID"
   rx send-key -s AgyNative -b "$(bid_of AgyNative an)" enter
   wait_for AgyNative an "^hook ran"
@@ -1229,6 +1250,57 @@ EOF
   ura revive --only "$(bid_of AgyNative an)" >"$T/an-revive2.txt"
   ! grep -q '^started:' "$T/an-revive2.txt" || { cat "$T/an-revive2.txt"; fail "agy hook: Revive leaves a trusted agy to Rex"; }
   ok "agy hook: with agy_native_resume Rex restores the agy conversation itself"
+  rx block call -s ViewerNative -b "$(bid_of ViewerNative bt)" process | jq -e '.foreground.name == "btop"' >/dev/null || fail "Rex did not restore btop"
+  ok "native viewer: Rex detects and restores argument-free btop"
+fi
+
+# Native transfer keeps the original scrollback, including the fake's startup banner.
+rx api ls >"$T/api.txt"
+if grep -q 'session\.transfer_window' "$T/api.txt"; then
+  : >"$T/events.txt"
+  live_tab NativeMover
+  "$RA" move-tab "$MSID" "$MWIN" Dest >/dev/null || fail "move-tab"
+  [ "$(bid_of Dest mv)" = "$MBID" ] || fail "move-tab changed the block ID"
+  [ "$(rx block call -s Dest -b "$MBID" process | jq -r .foreground.pid)" = "$MPID" ] || fail "move-tab changed the live agent PID"
+  [ "$(grep -c '^claude$' "$T/events.txt")" = 1 ] || fail "move-tab must not start the program again"
+  [ "$(rx window ls -s "$MSID" --json | jq '.windows | length')" = 1 ] || fail "move-tab leaves the other tab"
+  ok "move-tab: same block and foreground PID in the new session, one launch"
+fi
+
+# Undo belongs to the attached client: closing and undoing must share one rex do connection.
+if grep -q 'client\.undo_close' "$T/api.txt"; then
+  live_tab NativeUndo
+  cat >"$T/undo.lua" <<EOF
+package.path = "$ROOT/?.lua;" .. package.path
+local A = require("rex-agents.core")
+local sid, wid, bid = "$MSID", "$MWIN", "$MBID"
+local function offered()
+  for _, group in ipairs(A.closed_agents()) do
+    for _, pane in ipairs(group.panes) do if pane.block_id == bid then return true end end
+  end
+  return false
+end
+local function close(seconds)
+  assert(rex.call("session.close_window", { session_id = sid, window_id = wid, undoable_for_secs = seconds }))
+end
+A.save()
+assert(A.load_snap().panes[bid], "Undo: fake agent not saved")
+close(30)
+assert(not offered(), "Undo: held agent offered for reopen")
+local restored = assert(rex.call("client.undo_close", {}))
+assert(restored.block_id == bid and restored.window_id == wid, "Undo: wrong block or window restored")
+local process = assert(A.block_call(sid, "process", { block_id = bid }))
+assert(process.foreground.pid == $MPID, "Undo: live agent PID changed")
+close(1)
+rex.sleep(1)
+for _ = 1, 25 do
+  if offered() then return end
+  rex.sleep(0.2)
+end
+error("Undo: agent not offered after expiry")
+EOF
+  rx 'do' -s "$MSID" "$T/undo.lua" >/dev/null
+  ok "native Undo: held agent hidden, same live PID restored, offered after expiry"
 fi
 
 "$REX" --autostart=false -S "$URL" 'do' "$ROOT/tests/unit.lua" >"$T/unit.txt" || { cat "$T/unit.txt"; fail "unit tests"; }

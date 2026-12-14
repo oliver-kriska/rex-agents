@@ -2,18 +2,27 @@
 
 ## Unreleased
 
-- **Agents: Reopen Closed Agents** (`rex-agents closed`, `reopen`). Lists tabs you closed whose agents still have saved conversations, and reopens one as a new tab with its conversations continuing: in its session when that is open, otherwise in a new session with the old name. A conversation running elsewhere is not offered, and one saved in several closed panes is offered once.
-- **Newer conversations than the template.** When a template's pane went on in a newer conversation (same tab, pane label, folder and program, in a tab since closed), the template picker says so and offers **Continue newest conversations** (`template-open --newest`).
-- **Agents: Move Tab to Session** (`rex-agents move-tab`) moves a tab with its programs still running to a named session, creating it if needed, through Rex 1.0's `session.transfer_window`. Older servers refuse and no empty session is left.
-- Amp keeps its interactive launch options (`--mode`, `--model`, `--effort`, `--fast`, …) when Revive, Park or templates start it again. `amp_flags = false` restores plain `amp`.
-- **Experimental agy native resume.** `rex-agents agy-hook install` adds an agy hook that reports the open conversation to Rex; with `agy_native_resume = true` Rex trusts it and restores agy itself after a server restart, and Revive leaves those panes to Rex. Off by default; untrusted reports do not change Revive.
-- The template picker's filter field shows "Filter templates".
-- **Antigravity CLI (`agy`) support.** The watcher records `agy` panes with the conversation they have open (the `brain/<id>` folder) and their launch flags, and Revive, Park and templates start them again with `agy … --conversation ID`. agy panes get hub names like Claude and Amp, so the hub's `antigravity` harness finds them in `names.json`. Print mode and subcommands are skipped. Set `agy = false` to ignore agy.
-- **Claude comes back after upgrading from a server without native resume.** Rex servers before preview.25 recorded nothing for Claude, so after an upgrade Rex had nothing to restore, and Revive withheld every Claude pane anyway. Revive now brings back Claude panes last seen running on such a server, once the new server reads an empty record list for the pane. `panes.json` keeps that server's answer in `native.alive_state`; saves from v0.3.0 are migrated on the first save after the upgrade. `status` marks these panes. Set `revive_pre_native_claude = false` to keep them withheld.
-- Park warns about stopping Claude in the close choice itself. If the final check finds a new tiled pane, a changed foreground program or a newly busy Claude conversation, Park keeps the session open.
-- The native template picker shows tab counts and saved times. **Agents: Explain Withheld Programs** lists reasons from Bring Back without showing saved commands or starting anything.
-- On Rex preview.25+, a change to a native resume record schedules a watcher save using the existing 20-second debounce. Recovery ownership is unchanged.
-- If a pane that was running a program when Park saved now shows only a shell, Park keeps the session open unless it can confirm that the program exited, for example when Claude was suspended. A slow or interrupted process check no longer counts as proof that a program exited.
+## v0.4.0 (2026-12-14)
+
+**Closed a tab by mistake? Press ⌘⇧T.** Rex Undo Close brings back the original processes. Once Undo expires, use **Agents: Reopen Closed Agents** (`rex-agents closed`, `rex-agents reopen KEY`) to continue saved conversations in a new tab. If only one of three agents fails to start, you can retry just that one.
+
+### Sessions and templates
+
+- Save Session as Template shows the tab count. Saving one tab over a whole session asks for confirmation (`--replace` on the CLI) and keeps the previous file as `NAME.json.bak`. Two tabs can each have a `logs` pane with a different command.
+- Open Project Template shows when you saved each template. **Continue newest conversations** (`template-open --newest`) picks up later conversations from closed panes in the same project. Both pickers scan once and recheck before launch.
+- **Move Tab to Session** (`move-tab`) moves the running programs and scrollback with the tab on Rex 1.0+. It creates the destination session if needed.
+- Park warns before stopping a busy Claude turn and keeps the session open if the panes change or it can't confirm that a program exited.
+
+### Agent recovery
+
+- Revive, Park and templates support Antigravity CLI (`agy`) conversations and hub names. Set `agy = false` to opt out. For experimental native recovery, run `rex-agents agy-hook install` and set `agy_native_resume = true`. Hook edits preserve other hooks' JSON types.
+- Amp keeps interactive options like `--mode`, `--model`, `--effort` and `--fast`. Set `amp_flags = false` for plain `amp`. Claude keeps `--add-dir` paths with spaces.
+- After upgrading from Rex preview.24 or earlier, Revive can bring back Claude panes last seen on the older server if the new server returns an empty record list. Set `revive_pre_native_claude = false` to disable this. **Explain Withheld Programs** shows why Revive skipped a pane without exposing the command.
+- Set `native_viewers = { "btop" }` to let Rex detect and restore bare `btop` automatically. `status` shows the native report source and program path when available. Rex handles paste and Enter in one request on supported servers.
+- Recovery skips live conversations and tabs Rex still holds for Undo. The watcher keeps the last good command during uncertain reads, retries stale scans and schedules a save when native records change.
+- Revive rejects unknown arguments before saving or starting anything and accepts `--only=IDS`. Setup rejects missing server endpoints. Uninstall checks whether the agy hook still needs the managed link.
+
+**After upgrading**, run `rex-agents setup` from a Rex pane and reload Rex config. Setup frees ⌘⇧T if you still have the original managed binding. For custom bindings, set `open = false` yourself. Open Project Template stays in the palette.
 
 ## v0.3.0 — 2026-11-30
 

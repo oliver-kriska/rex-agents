@@ -12,7 +12,7 @@ return function(opts)
   opts = opts or {}
   local home = os.getenv("HOME")
   local bin = opts.bin or (home .. "/.config/rex/bin/rex-agents")
-  local keys = { revive = "cmd+shift+b", open = "cmd+shift+t" }
+  local keys = { revive = "cmd+shift+b", open = false }
   for k, v in pairs(opts.keys or {}) do keys[k] = v end
 
   local core
@@ -67,6 +67,25 @@ return function(opts)
     end
   end
 
+  local function tab_count(n)
+    return n == 1 and "1 tab" or n .. " tabs"
+  end
+
+  local function save_or_confirm(sid, name, wid, view)
+    local saved, conflict = A().template_save(sid, name, wid, view)
+    if saved then return saved, view end
+    local choice = prompt("pick", { title = "Replace " .. conflict.previous .. "?", items = {
+      { id = "keep", title = "Keep existing template", icon = "folder" },
+      { id = "replace", title = "Replace " .. tab_count(conflict.from) .. " with " .. tab_count(conflict.to),
+        subtitle = "Save " .. conflict.name .. " and keep a backup of the previous template" },
+    } }, function() error("Template exists. Use another name or run rex-agents template-save with --replace.", 0) end)
+    if choice ~= "replace" then return nil end
+    view = A().view(sid)
+    if not view then error("session not found", 0) end
+    saved = A().template_save(sid, name, wid, view, conflict)
+    return saved, view
+  end
+
   local function save_template(ctx, args, whole_session)
     A().reload_config()
     local wid
@@ -78,10 +97,12 @@ return function(opts)
     if not name then
       local v = A().view(ctx.session_id)
       if not v then error("session not found", 0) end
+      local title = whole_session and ("Save session as template (" .. tab_count(#v.windows) .. ")") or "Save tab as template"
       local fallback
-      name, fallback = prompt("input", { title = "Save " .. (whole_session and "session" or "tab") .. " as template",
+      name, fallback = prompt("input", { title = title,
         value = A().template_default_name(v, wid), confirm = "Save" }, function()
           local r = A().template_save(ctx.session_id, nil, wid)
+          if not r then return { message = "Template exists. Use another name or run rex-agents template-save with --replace." } end
           return { saved = r.saved, windows = r.windows }
         end)
       if name == nil then return fallback end
@@ -89,8 +110,8 @@ return function(opts)
     end
     -- The prompt can stay open while tabs/panes change or the session disappears.
     -- template_save reads and validates the current view, including the original tab ID.
-    local r = A().template_save(ctx.session_id, name, wid)
-    return { saved = r.saved, windows = r.windows }
+    local r = save_or_confirm(ctx.session_id, name, wid)
+    if r then return { saved = r.saved, windows = r.windows } end
   end
 
   rex.action{
@@ -149,16 +170,16 @@ return function(opts)
       local function fallback() floating(ctx, "projects", { "template-open", "--pick" }) end
       if not has_ui() then return fallback() end
       local items, unreadable, newer = {}, {}, {}
+      local available, closed = pcall(A().closed_conversations)
       for _, name in ipairs(A().template_names()) do
         local ok, t = pcall(A().load_template, name)
         local row = { id = name, title = name, icon = "folder" }
         if ok then
-          local tabs = #t.windows
-          row.detail = tabs == 1 and "1 tab" or tabs .. " tabs"
+          row.detail = tab_count(#t.windows)
           if type(t.saved_at) == "string" and t.saved_at:match("^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d$") then
             row.subtitle = "Saved " .. t.saved_at
           end
-          local nok, n = pcall(A().template_newer, t)
+          local nok, n = pcall(A().template_newer, t, available and closed or {})
           if nok and #n > 0 then
             newer[name] = n
             row.subtitle = (row.subtitle and row.subtitle .. " · " or "")
@@ -214,7 +235,9 @@ return function(opts)
       if not has_ui() then return floating(ctx, "park", { "park", ctx.session_id }) end
       local v = A().view(ctx.session_id)
       if not v then error("session not found", 0) end
-      local saved = A().template_save(ctx.session_id, nil, nil, v)
+      local saved
+      saved, v = save_or_confirm(ctx.session_id, nil, nil, v)
+      if not saved then return end
       local busy = A().busy_claude(v)
       local choice = prompt("pick", { title = "Saved " .. saved.name .. ". Close session?", items = {
         { id = "keep", title = "Keep open", icon = "terminal" },
@@ -243,7 +266,7 @@ return function(opts)
         items[#items + 1] = { id = g.key, icon = "terminal", title = tostring(g.session or "?") .. " › " .. tostring(g.window or "tab"),
           subtitle = table.concat(names, ", "), detail = os.date("%b %d %H:%M", g.seen) }
       end
-      if #items == 0 then return notice("No closed agents with saved conversations.", fallback) end
+      if #items == 0 then return notice("No agents to reopen. For recent closes, try Rex Undo Close.", fallback) end
       local key = prompt("pick", { title = "Reopen closed agents", placeholder = "Filter sessions and tabs",
         items = items, confirm = "Reopen" }, fallback)
       if not key then return end
@@ -272,6 +295,11 @@ return function(opts)
   -- The agy hook (rex-agents agy-hook install) reports "agy --conversation ID". This rule lets
   -- Rex restore it after a server restart; without it Rex keeps the report untrusted.
   local cok, cfg = pcall(function() A().reload_config(); return A().config end)
+  if cok and type(rex.set) == "function" and type(rex.match) == "table" and rex.match.any then
+    for _, program in ipairs(cfg.native_viewers) do
+      rex.set("resume.trust.rex_agents_viewer_" .. program, { command = { program }, detect = true })
+    end
+  end
   if cok and cfg.agy and cfg.agy_native_resume and type(rex.set) == "function"
     and type(rex.match) == "table" and rex.match.uuid then
     rex.set("resume.trust.rex_agents_agy", { command = { "agy", "--conversation", rex.match.uuid } })

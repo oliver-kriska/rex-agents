@@ -23,6 +23,8 @@ All eligible rows start selected. Tab toggles a row; typing filters. Enter start
 
 For automation, `revive --only block:ID,block:OTHER` is an exact allowlist. An empty string or unknown IDs starts nothing; it cannot combine with `--pick` or `--dry-run`. Include `services:SESSION_ID` to request that session's entire configured service action. Obtain block IDs with `rex --autostart=false -S "$REX_SERVER" block ls -s SESSION_ID --json`. Both pickers share the same launch order and idle checks. Native actions run slow launches in the CLI, outside the action's execution time limit.
 
+`--only=block:ID` also works. Revive rejects unknown options before it saves or launches anything. On servers with terminal `input`, the extension submits paste and Enter in one request. Only an explicit unsupported-method response falls back to a single legacy write. A timeout never triggers a second submission.
+
 After accepting that row:
 
 ```text
@@ -53,9 +55,10 @@ Templates are hand-editable JSON. For example:
 
 - `cmd` starts fresh, `resume` continues, and `hold` types without Enter. Replace the placeholder ID with a real saved conversation before using this example.
 - Optional `hub_name` takes effect only with `hub = true`; template-open resolves collisions using a session prefix or another unique name.
-- Saving matches existing template panes by their ordinary labels to preserve handwritten commands/hold for unrecognised programs. This is separate from the **Labelled programs** config feature.
+- Saving matches tabs by window ID or unique label, then panes by unique label within that tab. Two tabs can each have a `logs` pane with its own handwritten command, `hold` and hub name. Ambiguous labels do not inherit commands.
+- Saves record `session_id`, `scope` and each `window_id`. Older templates still open. A smaller layout, a change of recorded scope or a filename collision asks before overwriting. The CLI requires `--replace` for these cases. Each overwrite replaces the single `.json.bak` backup.
 - Session templates use the session name by default. `--window WINDOW_ID` uses the tab name; a default Rex tab name falls back to a pane's cwd basename. Filenames use lowercase slugs.
-- `template-open NAME` prefers `resume`; `--fresh` uses `cmd`; `--newest` replaces a pane's `resume` with a newer conversation from `panes.json`: a closed pane with the same tab label, pane label, folder and program, seen after the template's `saved_at` and not running anywhere now. The template's `name` determines the new session label. A duplicate name is refused.
+- `template-open NAME` prefers `resume`; `--fresh` uses `cmd`; `--newest` looks for a unique project and tab match with the same pane label, folder and program. The conversation must have been seen after `saved_at` and no longer be running. Both pickers share one scan across templates and recheck at open. The template's `name` determines the new session label. A duplicate name is refused.
 - Labelled commands start first; other commands follow layout order. Guarded commands are not pretyped before duplicate/idle checks. An already-running labelled program leaves its new pane empty.
 - Park saves before asking to close. The default is No. It rechecks the tiled panes immediately before closing. If a saved program has returned to the shell, Park keeps the session open unless it can confirm that the program exited. Agreeing to stop Claude covers the busy **conversation in that pane**, not a particular message. Park can't detect a new turn within the same already-acknowledged conversation, Amp turns or arbitrary background jobs.
 
@@ -118,7 +121,7 @@ These are `init.lua` options, **not** `rex-agents.local.lua` settings:
 
 ```lua
 require("rex-agents.actions"){
-  keys = { revive = "cmd+shift+b", open = "cmd+shift+t" },
+  keys = { revive = "cmd+shift+b", open = false },
   bin = os.getenv("HOME") .. "/.config/rex/bin/rex-agents",
 }
 ```
@@ -146,6 +149,8 @@ Rex keeps such a report untrusted until `agy_native_resume = true`: then the rex
 ## Files and setup
 
 The watcher saves at startup, every 120 s and 20 s after the first process/block/session event in a burst. Later events do not reset that timer. `procargs.js` reads exact argv through macOS sysctl using osascript's JavaScript bridge. Only the relaunch-flags variable and, when enabled, `HUB_NAME` are read from process environments.
+
+An unreadable foreground process or a temporary tool preserves the previous agent command but withholds it from Revive until resolved. If another full save or Reopen changes the snapshot during discovery, the watcher retries once rather than overwriting newer state. Reopen checks saved agent and terminal PIDs because Rex hides undoable windows from session listings. Incomplete session reads suppress recovery suggestions.
 
 `panes.json` maps block IDs to commands and server instance IDs. Saves are skipped with no visible sessions or if Rex restarts during a scan. An idle shell drops its saved entry only if it ran on the current server; entries survive restarts. Missing panes remain for `keep_missing` seconds. Each entry's `native.state` is the current server's answer for the pane; `native.alive_state` is the answer of the server it last ran on (`alive_on`), kept unchanged across later servers. Only `alive_state = "unsupported"` lets Revive restart Claude on a native-capable server.
 

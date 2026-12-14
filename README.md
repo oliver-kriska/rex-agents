@@ -40,11 +40,11 @@ One case is different: an upgrade from a server without native resume (preview.2
 
 If Claude does not return, `rex-agents status` and `rex-agents revive` print the saved command for each withheld pane (`run it yourself: cd … && claude --resume …`); paste it into the pane if you want that conversation back. They never type it. Also check Rex's resume configuration and server logs. For deliberate reopening, use a template saved while the conversation was running. Do not assume a post-restart empty shell still contains enough information to capture that conversation into a new template. Amp's non-reporting configuration continues to use explicit Revive.
 
-An observed native report also excludes configured viewers or labelled programs from Revive. If a configured service pane reports native recovery, the extension blocks the whole session's services action, because that action may touch other panes too.
+An observed native report also excludes configured viewers or labelled programs from Revive. If a configured service pane reports native recovery, the extension blocks the whole session's services action, because that action may touch other panes too. `status` shows the report source and program path when available. An `unmatched` record has no confirmed process owner, so Revive withholds that pane too.
 
 **Park, Open Project Template, Continue and Fresh are unchanged.** They create new panes from commands you explicitly saved; they do not execute commands imported from native reports. Native observations contain metadata only, never a copy of the reported command.
 
-The watcher still publishes hub names and new process IDs after native restart. Rex does not apply the extension's `HUB_NAME` injection or `resume_prompt` rejoin text; those remain features of extension-launched recovery and templates. This integration does not modify your hooks, native trust rules or live server configuration.
+The watcher still publishes hub names and new process IDs after native restart. Rex does not apply the extension's `HUB_NAME` injection or `resume_prompt` rejoin text; those remain features of extension-launched recovery and templates. Native trust rules for viewers and agy are opt-in.
 
 ## Install
 
@@ -124,18 +124,24 @@ After a server restart, the watcher can send **“N panes can be brought back �
 
 1. In a project session named **Demo**, use the palette action **Agents: Park Session (close, reopen later)**.
 2. **Keep open** saves without closing. If Claude is working, the other choice is **Stop Claude turn and close**. The CLI asks `[y/N]`. Both recheck before closing: if a new pane, foreground program or busy Claude conversation appeared, the session stays open. Run Park again to save and confirm the new state.
-3. Later, press **⌘⇧T**, select `demo`, then **Continue conversations**. The native picker shows the tab count and saved time. The terminal fallback combines template and mode in one list.
+3. Later, choose **Agents: Open Project Template** in the palette, select `demo`, then **Continue conversations**. The native picker shows the tab count and saved time. The terminal fallback combines template and mode in one list.
 4. Switch to the new session with Rex's **⌘K**. Tabs, splits and directories return, and agents with saved resume commands continue their conversations.
 
-If a pane of the template went on in a newer conversation after the template was saved (same tab, pane label, folder and program, in a tab you have since closed), the picker says so and offers **Continue newest conversations** first.
+If a pane of the template went on in a newer conversation after the template was saved (same project, tab, pane label, folder and program, in a tab you have since closed), the picker offers **Continue newest conversations** first. Ambiguous matches keep the original conversation.
 
 Choose **Fresh agents** instead to start new conversations. Without a saved resume command, “Continue” uses the fresh command too; fzf omits its “continue” row in that case. The last successfully opened template comes first. Opening creates a session but does not select it in the app, and refuses a duplicate session name.
 
-**Save Session as Template** and **Save Tab as Template** ask for a name prefilled from the session/tab. Older servers save with that default immediately; an explicit `name` action argument skips the prompt. Filenames use lowercase slugs. Templates live in `~/.config/rex/templates/`. [Template JSON, held commands and copying tabs](docs/advanced.md#templates-and-copying-tabs).
+**Save Session as Template** shows the tab count and saves all tiled layouts. **Save Tab as Template** saves only the current tab. Both suggest a name; older servers use the default immediately. An explicit `name` action argument skips the name prompt. Filenames use lowercase slugs in `~/.config/rex/templates/`.
+
+Saving fewer tabs, switching between tab and session scope, or using a different name that maps to the same file requires confirmation. Without a native prompt, choose another name or pass `--replace` to `template-save` or `park`. Each overwrite keeps the previous version as `NAME.json.bak`. [Template JSON, held commands and copying tabs](docs/advanced.md#templates-and-copying-tabs).
 
 ### Reopen a tab you closed
 
-**Agents: Reopen Closed Agents** lists tabs you closed whose agents still have saved conversations (kept for `keep_missing`, a week), newest first. Choosing one opens a new tab with those agents continuing their conversations: in its old session when that is still open, otherwise in a new session with the old name. Conversations running in another pane are left out. From a terminal: `rex-agents closed` and `rex-agents reopen KEY`.
+For a recent close, use **Rex Undo Close (⌘⇧T)** first. It restores the original running programs. Setup frees this shortcut on new installs and migrates the unchanged previous managed binding on rerun. If you have custom bindings, set `open = false` yourself and reload Rex config.
+
+After Undo expires, **Agents: Reopen Closed Agents** lists saved conversations by tab, newest first (kept for `keep_missing`, a week by default). It starts them in a new tab in the old session, creating the session if needed. Reopen and Continue newest skip conversations still running or held for Undo. Older saves without process IDs wait ten minutes after the watcher first sees the tab missing.
+
+From a terminal, run `rex-agents closed` and `rex-agents reopen KEY`. If only some commands start, run `closed` again for the remaining entries and their current keys.
 
 **Agents: Move Tab to Session** moves the current tab, with its programs still running, to a session you name, creating it if needed (Rex 1.0+).
 
@@ -164,7 +170,7 @@ Amp one-shot `-x` / `--execute` jobs and agy print mode (`-p` / `--print`) and s
 | --- | --- | --- |
 | ⌘⇧B | Agents: Bring Back After Restart | `revive_agents` |
 | None | Agents: Explain Withheld Programs | `explain_withheld` |
-| ⌘⇧T | Agents: Open Project Template | `open_project` |
+| None | Agents: Open Project Template | `open_project` |
 | None | Agents: Save Session as Template | `save_session_template` |
 | None | Agents: Save Tab as Template | `save_tab_template` |
 | None | Agents: Park Session (close, reopen later) | `park_session` |
@@ -190,9 +196,9 @@ require("rex-agents.actions"){ keys = { revive = "cmd+shift+r", open = false } }
 | `status [--json]` | Pane states, reasons, watcher health and warnings. |
 | `verify [--against FILE]` | Check state; errors cause failure, warnings do not. |
 | `template-list` | List template filename slugs. |
-| `template-save SESSION_ID [NAME] [--window WINDOW_ID]` | Save a session or one tab. |
+| `template-save SESSION_ID [NAME] [--window WINDOW_ID] [--replace]` | Save a session or one tab. `--replace` approves a conflicting overwrite. |
 | `template-open [NAME\|--pick] [--fresh\|--newest]` | Open a template; no name opens the picker. `--newest` continues conversations its panes went on to after it was saved. |
-| `park SESSION_ID [NAME]` | Save, then ask to close. |
+| `park SESSION_ID [NAME] [--replace]` | Save, then ask to close. `--replace` only approves the overwrite. |
 | `closed [--json]` | Agents whose tab was closed, with saved conversations, by session and tab. |
 | `reopen [KEY\|--pick]` | Reopen one closed tab's agents as a new tab. |
 | `move-tab SESSION_ID WINDOW_ID NAME` | Move a tab, programs still running, to session NAME (made if needed). Rex 1.0+. |
@@ -228,6 +234,8 @@ Use `services = { labels = { server = "docker compose up" }, action = "start_ser
 
 Use `viewers = { "btop", "lazygit" }` to replay those programs by basename and saved argv. Their KIND is the basename, not `viewer`. Viewers do not discover conversation IDs or receive generated hub names.
 
+To let Rex restore `btop` automatically, use `native_viewers = { "btop" }` and reload Rex config. Only list programs you trust to restart automatically. The [native detection rule](https://www.superlogical.com/rex/docs/customize/resume-rules) trusts the bare command without arguments. If Rex detects a command with flags but declines to trust it, Revive leaves it alone. Use `status` for the saved command. Older servers without detection still get the viewer fallback.
+
 ### Hub names
 
 Set `hub = true` to assign stable agent names through `names.json`, without a `HUB_NAME` launch prefix. Set `hub_env = true` too only for the old prefix-based behavior.
@@ -254,6 +262,7 @@ Config edits apply on the watcher's next save and the next palette action, witho
 | `revive_pre_native_claude` | `true` | After an upgrade from a server without native resume, Revive brings back Claude panes last seen running there. `false` leaves them withheld with a printed command. |
 | `shells` | `{"zsh","-zsh","bash","-bash","sh","fish","login"}` | Add foreground names treated as shells. |
 | `viewers` | `{}` | Basenames restarted with saved arguments. |
+| `native_viewers` | `{}` | Viewer names to trust for automatic Rex detection without arguments. Reload Rex config after changes. |
 | `labelled` | `{}` | Label → entry below. |
 | `services.labels` | `{}` | Label → template command string; `true` captures the running argv. |
 | `services.action` | `nil` | Your Rex action name; required to revive services. |
@@ -283,13 +292,13 @@ Setup links use Homebrew's stable `opt` path. Rerunning it restarts the watcher 
 - **Watcher missing or stale save:** run `rex-agents setup` from the intended Rex pane; inspect `~/Library/Logs/rex-agents.log`. Empty session lists deliberately skip saves.
 - **No notification:** check `notify`, macOS permissions and watcher logs. A failed notification is not retried for that server instance.
 - **Cannot resume / already running:** read the reason in `status`; wrappers often need `running.socket`. [More diagnostic details](docs/advanced.md#recognition-and-status).
-- **Closed a session:** revive needs its original pane IDs. Park/templates are the way to reopen a closed project.
+- **Closed a session:** try Rex Undo Close first, then Reopen Closed Agents for saved conversations. A template also restores the saved layout.
 
 ## Setup internals and uninstall
 
 Setup backs up changed `init.lua`, prior watcher plist and existing saved panes; it copies example settings only when absent. It keeps an existing require line. It refuses unrelated links/files or edited managed blocks before changes. Remove the block's marker comments before customising its require line. If saved state exists without settings, restore the settings or explicitly accept defaults with `setup --force`.
 
-Before changing between a clone and Homebrew install, uninstall the old integration. Before deleting a checkout or running `brew uninstall rex-agents`:
+Before changing between a clone and Homebrew install, uninstall the old integration. If you installed the agy hook, run `rex-agents agy-hook uninstall` first. Setup refuses to remove a link that hook still uses. Before deleting a checkout or running `brew uninstall rex-agents`:
 
 ```sh
 rex-agents setup --uninstall --dry-run
@@ -303,7 +312,7 @@ Uninstall removes its unchanged init block, links and watcher. It keeps settings
 
 The watcher saves at startup, every 120 s and 20 s after the first event in a burst of pane/process changes. It records exact argv and discovers Claude session IDs and Amp thread logs. These agent internals can change upstream. Saves are atomic, with a previous-snapshot backup.
 
-- **No automatic typing after restart.** Only explicit revive/template/start-pending commands start programs; copying a tab stages text.
+- **No automatic typing by the watcher.** Rex can restore trusted programs itself. The extension starts programs only on explicit revive, template-open, reopen or start-pending commands. Copying a tab stages text.
 - Direct restoration checks for idle shells before typing and skips busy/nested shells. Leave prompts empty: it cannot detect partially typed input. Floating panes are excluded.
 - Parking closes programs, not just their UI. It preserves supported conversations, **not in-memory program state**; its busy warning covers detected Claude turns only.
 - Settings/templates are executable input. Review files from others; keep local commands, paths and agent IDs private. There is no argv secret-redaction layer.

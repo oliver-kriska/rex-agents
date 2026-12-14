@@ -15,6 +15,10 @@ return {
     -- "glow", "btop", "htop", "lazygit", "ngrok",
   },
 
+  -- Trust Rex to detect and automatically restore these viewers without arguments.
+  -- Includes viewer fallback on older servers. Reload Rex config after changing.
+  -- native_viewers = { "btop" },
+
   -- Panes recognised by their label and the end of their working directory, restarted with a
   -- fixed command once the pane is idle. Existing matching processes anywhere on the machine
   -- prevent another launch, even when running in an unlabelled pane. This is a best-effort

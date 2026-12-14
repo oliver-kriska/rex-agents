@@ -14,7 +14,12 @@ while [ "$#" -gt 0 ]; do
     --dry-run) DRY=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --force) FORCE=1 ;;
-    --server) shift; SERVER=${1:?--server needs an endpoint} ;;
+    --server)
+      case ${2:-} in
+        ''|-*) echo '--server needs an endpoint' >&2; exit 2 ;;
+      esac
+      SERVER=$2
+      shift ;;
     --help|-h)
       echo 'Usage: rex-agents setup [--dry-run] [--uninstall] [--force] [--server ENDPOINT]'
       echo 'Run inside a Rex pane, or pass --server. --force allows example settings over saved state.'
@@ -29,22 +34,29 @@ xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/
 backup() { [ ! -f "$1" ] || cp -p "$1" "$1.bak-$(date +%Y%m%d%H%M%S)-$$"; }
 
 # A fixed, digest-guarded Lua block: user edits (including key customizations) are never replaced.
-BODY='require("rex-agents.actions"){ keys = { revive = "cmd+shift+b", open = "cmd+shift+t" } }'
-DIGEST=$(printf '%s' "$BODY" | shasum -a 256 | cut -c1-12)
-BEGIN="-- rex-agents:begin sha256:$DIGEST"
+begin_marker() {
+  printf '%s' "-- rex-agents:begin sha256:$(printf '%s' "$1" | shasum -a 256 | cut -c1-12)"
+}
+BODY='require("rex-agents.actions"){ keys = { revive = "cmd+shift+b", open = false } }'
+BEGIN=$(begin_marker "$BODY")
 END='-- rex-agents:end'
+LEGACY_BODY='require("rex-agents.actions"){ keys = { revive = "cmd+shift+b", open = "cmd+shift+t" } }'
 INIT="$CONF/init.lua"
-MANAGED=0 EXISTING=0
+INIT_STATE=absent
 if [ -e "$INIT" ] || [ -L "$INIT" ]; then
   [ -f "$INIT" ] && [ ! -L "$INIT" ] || die "Refusing non-regular init.lua: $INIT"
   if grep -q -- '-- rex-agents:begin\|-- rex-agents:end' "$INIT"; then
     [ "$(grep -c -- '-- rex-agents:begin\|-- rex-agents:end' "$INIT")" = 2 ] || die 'Duplicate or malformed init.lua markers.'
     BLOCK=$(sed -n '/^-- rex-agents:begin/,/^-- rex-agents:end/p' "$INIT")
     EXPECTED=$(printf '%s\n%s\n%s' "$BEGIN" "$BODY" "$END")
-    [ "$BLOCK" = "$EXPECTED" ] || die 'Managed init.lua block changed or malformed; keep your edits and remove its markers manually before setup.'
-    MANAGED=1
+    LEGACY=$(printf '%s\n%s\n%s' "$(begin_marker "$LEGACY_BODY")" "$LEGACY_BODY" "$END")
+    case $BLOCK in
+      "$EXPECTED") INIT_STATE=current ;;
+      "$LEGACY") INIT_STATE=legacy ;;
+      *) die 'Managed init.lua block changed or malformed; keep your edits and remove its markers manually before setup.' ;;
+    esac
   elif grep -q 'rex-agents.actions' "$INIT"; then
-    EXISTING=1
+    INIT_STATE=custom
   fi
 fi
 for dest in "$CONF/rex-agents" "$CONF/bin/rex-agents"; do
@@ -79,13 +91,29 @@ if [ "$UNINSTALL" = 0 ]; then
     die 'Saved state exists without local settings. Restore your settings first, or use --force to accept example settings.'
   fi
   echo "Plan: link modules and CLI from $ROOT; copy example settings only if missing."
-  echo "Plan: back up and add actions to $INIT unless already configured."
+  case $INIT_STATE in
+    absent) echo "Plan: back up and add actions to $INIT." ;;
+    legacy) echo "Plan: back up $INIT and migrate the managed keys to restore Rex's native ⌘⇧T." ;;
+  esac
   echo "Plan: back up saved panes and $PLIST; load watcher pinned to $SERVER; run verify."
 else
+  # Match core.lua's agy_hook_state before removing the link its command uses.
+  HOOKS=${REX_AGENTS_AGY_HOOKS:-$HOME/.gemini/config/hooks.json}
+  if [ -L "$CONF/rex-agents" ] && [ -f "$HOOKS" ] &&
+    [ "$(plutil -extract rex-agents.PreInvocation.0.command raw "$HOOKS" 2>/dev/null)" = "$CONF/rex-agents/agy-resume-hook.sh" ]; then
+    die "The agy hook in $HOOKS uses the managed link. Run 'rex-agents agy-hook uninstall' first, then retry setup --uninstall."
+  fi
   echo "Plan: unload $LABEL and remove its managed plist, links and unchanged init.lua block."
   echo 'Settings, templates, logs, backups and saved state will be kept.'
 fi
 [ "$DRY" = 0 ] || exit 0
+
+rewrite_init() {
+  backup "$INIT"
+  sed "$1" "$INIT" >"$INIT.tmp-$$"
+  cat "$INIT.tmp-$$" >"$INIT"
+  rm "$INIT.tmp-$$"
+}
 
 if [ "$UNINSTALL" = 1 ]; then
   if [ -f "$PLIST" ]; then
@@ -95,13 +123,10 @@ if [ "$UNINSTALL" = 1 ]; then
   for dest in "$CONF/rex-agents" "$CONF/bin/rex-agents"; do
     [ ! -L "$dest" ] || rm "$dest"
   done
-  if [ "$MANAGED" = 1 ]; then
-    backup "$INIT"
-    awk '/^-- rex-agents:begin/ {skip=1} !skip {print} /^-- rex-agents:end/ {skip=0}' "$INIT" >"$INIT.tmp-$$"
-    cat "$INIT.tmp-$$" >"$INIT"
-    rm "$INIT.tmp-$$"
-  fi
-  [ "$EXISTING" = 0 ] || echo 'Your existing rex-agents require line was left intact; remove it before reloading Rex config.'
+  case $INIT_STATE in
+    current|legacy) rewrite_init '/^-- rex-agents:begin/,/^-- rex-agents:end/d' ;;
+    custom) echo 'Your existing rex-agents require line was left intact; remove it before reloading Rex config.' ;;
+  esac
   exit 0
 fi
 
@@ -109,9 +134,15 @@ run mkdir -p "$CONF/bin" "$CONF/templates" "$HOME/Library/LaunchAgents" "$HOME/L
 run ln -sfn "$ROOT/rex-agents" "$CONF/rex-agents"
 run ln -sfn "$ROOT/bin/rex-agents" "$CONF/bin/rex-agents"
 [ -e "$CONF/rex-agents.local.lua" ] || run cp "$ROOT/examples/rex-agents.local.lua" "$CONF/rex-agents.local.lua"
-if [ "$MANAGED" = 0 ] && [ "$EXISTING" = 0 ]; then
+if [ "$INIT_STATE" = absent ]; then
   backup "$INIT"
   printf '\n%s\n%s\n%s\n' "$BEGIN" "$BODY" "$END" >>"$INIT"
+elif [ "$INIT_STATE" = legacy ]; then
+  rewrite_init "/^-- rex-agents:begin/ {
+    s/.*/$BEGIN/
+    n
+    s/.*/$BODY/
+  }"
 fi
 BEFORE=
 if [ -s "$STATE/panes.json" ]; then

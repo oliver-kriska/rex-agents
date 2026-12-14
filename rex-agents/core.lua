@@ -43,6 +43,8 @@ local function default_config()
     hub_env = false,
     -- programs restarted with the same arguments
     viewers = {},
+    -- Explicit opt-in to Rex's automatic detection of argument-free viewers.
+    native_viewers = {},
     -- panes known by label + cwd suffix, restarted with a fixed command:
     --   labelled = { hub = { cwd_suffix = "/app", cmd = { "mix", "run", "--no-halt" } } }
     labelled = {},
@@ -93,6 +95,11 @@ local function build_config(text)
     local extra = chunk()
     if type(extra) == "table" then
       for _, v in ipairs(extra.viewers or {}) do table.insert(config.viewers, v) end
+      for _, v in ipairs(extra.native_viewers or {}) do
+        assert(type(v) == "string" and v:match("^[%w][%w_-]*$"), "native_viewers requires bare program names")
+        table.insert(config.native_viewers, v)
+        table.insert(config.viewers, v)
+      end
       for _, v in ipairs(extra.shells or {}) do table.insert(config.shells, v) end
       for k, v in pairs(extra.labelled or {}) do config.labelled[k] = v end
       if extra.services then
@@ -374,7 +381,7 @@ local function mkdir(dir)
 end
 
 -- Write atomically: temp file in the same directory, then rename over the target.
-function M.write_json(path, data, mode)
+local function write_file(path, text, mode)
   local dir = path:match("^(.*)/[^/]+$")
   mkdir(dir)
   local tmp = string.format("%s.tmp-%d-%d", path, os.time(), math.random(1, 1e9))
@@ -385,21 +392,15 @@ function M.write_json(path, data, mode)
       f:close(); os.remove(tmp); error("cannot protect state file " .. path, 0)
     end
   end
-  f:write(M.encode(data), "\n")
-  f:close()
+  local written, why = f:write(text)
+  local closed, problem = f:close()
+  if not written or not closed then os.remove(tmp); error(why or problem, 0) end
   local ok, err = os.rename(tmp, path)
   if not ok then os.remove(tmp); error(err, 0) end
 end
 
-local function copy_file(src, dst)
-  local s = read_file(src)
-  if not s then return end
-  local tmp = dst .. ".tmp"
-  local f = assert(io.open(tmp, "w"))
-  f:write(s)
-  f:close()
-  exec({ "chmod", "600", tmp })
-  os.rename(tmp, dst)
+function M.write_json(path, data, mode)
+  write_file(path, M.encode(data) .. "\n", mode)
 end
 
 -- ---- Rex -------------------------------------------------------------------------------------
@@ -497,8 +498,10 @@ function M.native_resume(sid, bid, process)
       if record.chosen then break end
     end
   end
-  if not selected then return { state = "no_record" } end
-  return { state = "reported", record = { owner = selected.owner, program = selected.program,
+  if not selected then return { state = "unmatched" } end
+  local owner_path = fg and fg.pid == selected.owner.pid and fg.program_path or nil
+  return { state = "reported", record = { owner = { pid = selected.owner.pid, name = selected.owner.name }, program = selected.program,
+    source = selected.source, program_path = selected.program_path or selected.owner.program_path or owner_path,
     reported_at = selected.reported_at, chosen = selected.chosen == true, trusted = selected.trusted == true,
     rule = selected.rule, untrusted_reason = selected.untrusted_reason } }
 end
@@ -535,7 +538,7 @@ local function native_observation(current, leaf, previous, server, kind, snap_se
   local old_server = old and (previous.native.observed_on or previous.alive_on)
   local old_process = old and (previous.native.observed_process or old.owner)
   local replacement = kind and kind ~= "services" and kind ~= "labelled" and leaf.pid and leaf.fg and not SHELLS[leaf.fg]
-  if not record and old and ((old_server ~= server and not replacement)
+  if not record and old and (((previous.uncertain or old_server ~= server) and not replacement)
     or (old_server == server and old_process.pid == leaf.pid and old_process.name == leaf.fg)) then
     record, observed_on, observed_process = old, old_server, old_process
   end
@@ -553,6 +556,11 @@ function M.pre_native_claude(entry, observation)
 end
 
 function M.native_recovery_reason(entry, observation)
+  if entry.kind == "agy" and M.config.agy == false then return "agy is disabled", "agy is disabled" end
+  if entry.uncertain then return "previous agent exit is unconfirmed", "Previous agent may still be running" end
+  if observation and observation.state == "unmatched" then
+    return "native record owner could not be confirmed", "Native recovery is unresolved"
+  end
   local record = (observation and observation.record) or (entry.native and entry.native.record)
   -- Rex restores only a trusted record. For agy (reported by rex-agents' optional hook) an
   -- untrusted one means the trust rule is off, so Revive keeps bringing it back.
@@ -895,7 +903,7 @@ function M.claude_flags(args)
     elseif C_MULTI[key] and not has_eq then
       out[#out + 1] = a
       i = i + 1
-      while i <= n and not starts_with(args[i], "-") and not args[i]:find("%s") do
+      while i <= n and not starts_with(args[i], "-") and (key == "--add-dir" or not args[i]:find("%s")) do
         out[#out + 1] = args[i]
         i = i + 1
       end
@@ -1214,6 +1222,14 @@ function M.classify(leaf)
   local argv = M.argv(pid)
   if not argv then return nil end
   local prog = basename(argv[1])
+  local process = leaf.process and leaf.process.foreground
+  local path = process and (process.program_path or process.invoked_path)
+  -- Only strip a Node wrapper when Rex identifies the exact script that argv names.
+  if prog == "node" and path and argv[2] == path and (M.agent_program(path) or VIEWERS[basename(path)]) then
+    argv, prog = slice(argv, 2), basename(path)
+  elseif path and not M.agent_program(prog) and not VIEWERS[prog] and prog ~= "node" then
+    prog = basename(path)
+  end
   local e
   if prog == "claude" then e = claude_entry(pid, argv)
   elseif prog == "amp" then e = amp_entry(pid, argv)
@@ -1221,6 +1237,8 @@ function M.classify(leaf)
   if e then
     if M.config.hub then e._env_hub = M.proc_env(pid, "HUB_NAME") end
     e._pids = { tonumber(pid), e._child } -- the agent's processes, for names.json
+    e.agent_pid = tonumber(pid)
+    e.terminal_pid = leaf.process and leaf.process.child and leaf.process.child.pid
     e._child = nil
     return e
   end
@@ -1375,16 +1393,17 @@ end
 
 -- Block IDs of every pane in every session (tiled and floating), without reading the panes.
 function M.live_block_ids()
-  local ids = {}
+  local ids, complete = {}, true
   for _, s in ipairs(M.sessions()) do
     local v = M.raw_view(s.session_id)
+    if not v or not v.windows then complete = false end
     for _, w in ipairs(v and v.windows or {}) do
       for _, l in ipairs(w.layers or {}) do
         for _, b in ipairs(l.blocks or {}) do ids[b.block_id] = true end
       end
     end
   end
-  return ids
+  return ids, complete
 end
 
 -- Names held by live agent panes (from the last save).
@@ -1512,7 +1531,7 @@ function M.merge_names(scanned, current, started, live)
 end
 
 -- Record every pane's program. Slow discovery never prevents a startup publication.
-function M.save()
+local function scan()
   local started = os.time()
   local old = M.load_snap()
   local server = M.server_id()
@@ -1533,13 +1552,17 @@ function M.save()
         if e then
           e.native = native_observation(leaf_native(v.session_id, leaf), leaf, prev and prev.kind == e.kind and prev or nil,
             server, e.kind, old.server)
-          e.session_id, e.session, e.window = v.session_id, v.label, w.label
+          e.session_id, e.session, e.window, e.window_id = v.session_id, v.label, w.label, w.window_id
           e.label, e.cwd, e.seen, e.alive_on = leaf.label, leaf.cwd, now, server
           panes[bid] = e
         elseif prev then
-          -- Forget it only if it ran under THIS server and has since exited: you closed it yourself.
-          -- Anything else (server restarted, not revived yet) stays until it is brought back.
-          if not M.same_server(prev.alive_on, server, legacy) then
+          -- A foreground tool or failed process read is not an exit. Even a shell can
+          -- be hiding a suspended agent. Preserve the command, but don't offer a second launch.
+          local same = M.same_server(prev.alive_on, server, legacy)
+          local uncertain = same and AGENT_KINDS[prev.kind] and (not SHELLS[leaf.fg]
+            or (prev.agent_pid and process_start(prev.agent_pid) ~= false))
+          if not same or uncertain then
+            prev.uncertain, prev.missing_since = uncertain or nil, nil
             prev.native = native_observation(leaf_native(v.session_id, leaf), leaf, prev, server, nil, old.server)
             panes[bid] = prev
           end
@@ -1549,7 +1572,10 @@ function M.save()
   end
   for bid, prev in pairs(old.panes) do
     -- block not visible right now (server still starting, session hidden): keep it for a while
-    if not live[bid] and now - (prev.seen or 0) < M.config.keep_missing then panes[bid] = prev end
+    if not live[bid] and now - (prev.seen or 0) < M.config.keep_missing then
+      prev.missing_since = prev.missing_since or now
+      panes[bid] = prev
+    end
   end
   -- If the server stopped or restarted while we looked, programs that were dying would look like
   -- programs you exited. Keep the previous save instead.
@@ -1558,6 +1584,7 @@ function M.save()
   end
   return with_names_lock(function()
     local latest = M.load_snap()
+    if latest.generation ~= old.generation then return { stale = true } end
     local names
     if M.config.hub then
       local current = M.read_json(M.paths.names)
@@ -1586,12 +1613,20 @@ function M.save()
       assign_hub_names(panes, live, latest.panes)
     end
     for _ in pairs(panes) do count = count + 1 end
-    if read_file(M.paths.snap) then copy_file(M.paths.snap, M.paths.prev) end
-    M.write_json(M.paths.snap, { server = server or old.server, saved_at = os.time(), panes = panes }, "600")
+    local before = read_file(M.paths.snap)
+    if before then write_file(M.paths.prev, before, "600") end
+    M.write_json(M.paths.snap, { server = server or old.server, generation = (old.generation or 0) + 1, saved_at = os.time(), panes = panes }, "600")
     if names then M.write_json(M.paths.names, names, "600")
     else os.remove(M.paths.names) end -- opting out revokes an earlier map
     return { panes = count }
   end) or { skipped = "another save or agent publication is in progress" }
+end
+
+function M.save()
+  local result = scan()
+  if result.stale then result = scan() end
+  if result.stale then return { skipped = "saved state changed during both scans; kept the newer save" } end
+  return result
 end
 
 -- ---- status and verify -----------------------------------------------------------------------
@@ -1882,9 +1917,13 @@ function M.type_if_idle(sid, bid, text, wait)
 end
 
 function M.type_into(sid, bid, text)
-  local _, err = block_call(sid, "write", { block_id = bid, data = text })
-  if err then return nil, err end
-  return block_call(sid, "write", { block_id = bid, data = "\r" })
+  local parts = {}
+  if text ~= "" then parts[1] = { paste = text } end
+  parts[#parts + 1] = { key = "enter" }
+  local r, err = M.block_call(sid, "input", { block_id = bid, parts = parts })
+  -- Never retry an ambiguous submission. Older Rex servers reject the method before writing.
+  if r or not tostring(err):find("code=method_not_found", 1, true) then return r, err end
+  return M.block_call(sid, "write", { block_id = bid, data = text .. "\r" })
 end
 
 function M.wait_ready(label)
@@ -1942,7 +1981,7 @@ function M.publish_started(sid, bid, requested_name, budget)
         for _, w in ipairs(v.windows or {}) do
           for _, layer in ipairs(w.layers or {}) do
             for _, b in ipairs(layer.blocks or {}) do
-              if b.block_id == bid then e.label, e.window = b.label, w.label end
+              if b.block_id == bid then e.label, e.window, e.window_id = b.label, w.label, w.window_id end
             end
           end
         end
@@ -2256,10 +2295,14 @@ end
 
 -- ---- templates -------------------------------------------------------------------------------
 
+local function index_unique(index, key, item)
+  if index[key] == nil then index[key] = item else index[key] = false end
+end
+
 local function tpl_blocks(node, out)
   if not node then return out end
   if node.block then
-    if node.block.label then out[node.block.label] = node.block end
+    if node.block.label then index_unique(out, node.block.label, node.block) end
   elseif node.split then
     tpl_blocks(node.split.before, out)
     tpl_blocks(node.split.after, out)
@@ -2349,10 +2392,9 @@ function M.template_default_name(v, window_id)
 end
 
 -- Save a session (or one window of it) as ~/.config/rex/templates/NAME.json.
-function M.template_save(sid, name, window_id, v)
+function M.template_save(sid, name, window_id, v, replace)
   v = v or M.view(sid)
   if not v then error("session " .. tostring(sid) .. " not found", 0) end
-  M.prefetch_views({ v })
   local wins = {}
   for _, w in ipairs(v.windows) do
     if w.layout and (window_id == nil or w.window_id == window_id) then wins[#wins + 1] = w end
@@ -2364,11 +2406,26 @@ function M.template_save(sid, name, window_id, v)
   if not name or name == "" then
     name = M.template_default_name(v, window_id)
   end
-  local old_blocks = {}
-  local okt, old = pcall(M.read_json, M.template_path(name))
-  if okt and type(old) == "table" then
-    for _, w in ipairs(old.windows or {}) do tpl_blocks(w.layout, old_blocks) end
+  local path = M.template_path(name)
+  local before = read_file(path)
+  local scope = window_id and "tab" or "session"
+  if type(replace) == "table" and (replace.before ~= before or replace.to ~= #wins or replace.name ~= name) then
+    error("Template or tab count changed. Save again to confirm.", 0)
   end
+  local by_id, by_label, current = {}, {}, {}
+  if before then
+    local old = rex.json.decode(before)
+    if type(old) ~= "table" or type(old.windows) ~= "table" then error("Cannot read existing template: " .. path, 0) end
+    if not replace and (#old.windows > #wins or (old.scope and old.scope ~= scope) or (old.name and old.name ~= name)) then
+      return nil, { name = name, previous = old.name or name, from = #old.windows, to = #wins, before = before }
+    end
+    for _, w in ipairs(old.windows) do
+      if w.window_id then index_unique(by_id, w.window_id, w) end
+      index_unique(by_label, w.label or "", w)
+    end
+  end
+  for _, w in ipairs(wins) do index_unique(current, is_default_window_label(w.label) and "" or w.label, w) end
+  M.prefetch_views({ v })
   -- hub name of an agent pane: a hand-written one in the old template wins, then what the program
   -- runs with, then the one the last save chose, else a new one
   local snap = M.load_snap().panes
@@ -2387,13 +2444,22 @@ function M.template_save(sid, name, window_id, v)
   end
   local tw = {}
   for _, w in ipairs(wins) do
-    local entry = { layout = tpl_node(w.layout, old_blocks, hub_for) }
-    if not is_default_window_label(w.label) then entry.label = w.label end
-    tw[#tw + 1] = entry
+    local label = not is_default_window_label(w.label) and w.label or nil
+    local previous = by_id[w.window_id] or (current[label or ""] and by_label[label or ""])
+    local old_blocks, labels = {}, {}
+    if previous then
+      tpl_blocks(previous.layout, old_blocks)
+      for _, leaf in ipairs(M.leaves(w.layout)) do
+        if leaf.label then index_unique(labels, leaf.label, leaf) end
+      end
+      for key, unique in pairs(labels) do if not unique then old_blocks[key] = nil end end
+    end
+    tw[#tw + 1] = { label = label, window_id = w.window_id, layout = tpl_node(w.layout, old_blocks, hub_for) }
   end
-  local tpl = { name = name, saved_at = os.date("%Y-%m-%d %H:%M"), windows = tw }
-  local path = M.template_path(name)
-  M.write_json(path, tpl)
+  local tpl = { name = name, scope = scope, session_id = v.session_id or sid, saved_at = os.date("%Y-%m-%d %H:%M"), windows = tw }
+  if read_file(path) ~= before then error("Template changed during save. Save again to confirm.", 0) end
+  if before then write_file(path .. ".bak", before, "600") end
+  M.write_json(path, tpl, "600")
   return { saved = home_tilde(path), windows = #tw, name = name }
 end
 
@@ -2476,6 +2542,7 @@ local function launch_all(sid, block_ids, launches)
         if launch.cmd and (launch.labelled ~= nil) == labelled_first then
           local ok, detail = M.start_command(sid, block_ids[i][j],
             launch.cmd, launch.labelled, launch.hold, M.agent_command(launch.cmd), launch.hub_name)
+          launch.started = not not ok
           if detail then messages[#messages + 1] = (launch.label or "pane") .. ": " .. (ok and "warning: " or "skipped: ") .. detail end
         end
       end
@@ -2484,20 +2551,45 @@ local function launch_all(sid, block_ids, launches)
   return messages
 end
 
--- Saved agents whose pane is gone, and the commands of the conversations still running.
-local function closed_and_running()
+-- Our generated resume commands end in the conversation selector. Flags like --model
+-- change between launches and are not part of a conversation's identity.
+local function conversation(argv)
+  if type(argv) ~= "table" or #argv < 3 then return nil end
+  local prog, selector = basename(argv[1]), argv[#argv - 1]
+  if (prog == "claude" and selector == "--resume") or (prog == "agy" and selector == "--conversation")
+    or (prog == "amp" and selector == "continue" and argv[#argv - 2] == "threads") then
+    return prog .. ":" .. argv[#argv]
+  end
+end
+
+-- Native Undo hides even the block from list_blocks. Its terminal and agent still
+-- exist. Check once per picker, and read again when executing the selected action.
+function M.closed_conversations()
   local snap = M.load_snap().panes
-  local live = M.live_block_ids()
-  local running, closed = {}, {}
+  local live, complete = M.live_block_ids()
+  if complete == false then return {} end
+  local running, closed, pids = {}, {}, nil
   for bid, e in pairs(snap) do
-    if type(e.revive) == "table" then
-      if live[bid] then running[M.join(e.revive)] = true
-      elseif AGENT_KINDS[e.kind] and type(e.fresh) == "table" and not list_eq(e.revive, e.fresh) then
+    local id = conversation(e.revive)
+    if id and AGENT_KINDS[e.kind] and not (e.kind == "agy" and M.config.agy == false) then
+      if not live[bid] and (e.agent_pid or e.terminal_pid) and not pids then
+        local r = exec({ "/bin/ps", "-axo", "pid=" })
+        if not r or not r.ok or not r.stdout:match("%d") then return {} end
+        pids = {}
+        for pid in r.stdout:gmatch("%d+") do pids[tonumber(pid)] = true end
+      end
+      -- Old snapshots have no PIDs. Rex can retain a close for at most 600s
+      -- from removal, not from the last time the watcher saw the program.
+      local unknown = not e.agent_pid and not e.terminal_pid and (not e.missing_since or os.time() - e.missing_since < 600)
+      if live[bid] or unknown or (pids and (pids[e.agent_pid] or pids[e.terminal_pid])) then
+        running[id] = true
+      elseif type(e.fresh) == "table" and not list_eq(e.revive, e.fresh) then
         closed[bid] = e
       end
     end
   end
-  return closed, running
+  for bid, e in pairs(closed) do if running[conversation(e.revive)] then closed[bid] = nil end end
+  return closed
 end
 
 local function saved_epoch(s)
@@ -2511,32 +2603,38 @@ M.saved_epoch = saved_epoch
 -- a closed pane with the same tab label (when the template names its tab), pane label and folder
 -- ran a different conversation of the same program later. A conversation running now is left out.
 -- Returns { block = the template's block table, resume = newer command, seen, session, window }.
-function M.template_newer(tpl)
+function M.template_newer(tpl, closed)
   local saved = saved_epoch(tpl.saved_at)
   if not saved then return {} end
-  local closed, running = closed_and_running()
-  local out = {}
-  local function visit(node, wlabel)
+  closed = closed or M.closed_conversations()
+  local out, matches = {}, {}
+  local function visit(node, window)
     if not node then return end
-    if node.split then visit(node.split.before, wlabel); visit(node.split.after, wlabel); return end
+    if node.split then visit(node.split.before, window); visit(node.split.after, window); return end
     local b = node.block
     if not (b and b.resume and b.label) then return end
-    local prog = M.split(b.resume)[1]
-    local best
+    local argv = M.split(b.resume)
+    local original = conversation(argv)
+    if not original then return end
+    local best, ambiguous
     for _, e in pairs(closed) do
-      local cmd = M.join(e.revive)
-      if e.label == b.label and (wlabel == nil or e.window == wlabel) and e.cwd == expand_home(b.cwd or "")
-        and e.revive[1] == prog and (e.seen or 0) > saved and cmd ~= b.resume and not running[cmd]
-        and (not best or (e.seen or 0) > (best.seen or 0)) then
-        best = e
+      local same = tpl.session_id and e.session_id == tpl.session_id
+      local same_tab = e.window == window.label or (not window.label and is_default_window_label(e.window))
+      if same and window.window_id and e.window_id then same_tab = window.window_id == e.window_id end
+      if (same or (tpl.name and e.session == tpl.name)) and e.label == b.label and same_tab
+        and e.cwd == expand_home(b.cwd or "") and e.revive[1] == argv[1] and (e.seen or 0) > saved then
+        if best and (best.session_id ~= e.session_id or best.window_id ~= e.window_id) then return end
+        if not best or e.seen > best.seen then best, ambiguous = e, false
+        elseif e.seen == best.seen and M.join(e.revive) ~= M.join(best.revive) then ambiguous = true end
       end
     end
-    if best then
-      out[#out + 1] = { block = b, label = b.label, resume = M.join(best.revive), seen = best.seen,
-        session = best.session, window = best.window }
+    if best and not ambiguous and conversation(best.revive) ~= original then
+      index_unique(matches, conversation(best.revive), { block = b, label = b.label, resume = M.join(best.revive), seen = best.seen,
+        session = best.session, window = best.window })
     end
   end
-  for _, w in ipairs(tpl.windows or {}) do visit(w.layout, w.label) end
+  for _, w in ipairs(tpl.windows or {}) do visit(w.layout, w) end
+  for _, match in pairs(matches) do if match then out[#out + 1] = match end end
   return out
 end
 
@@ -2590,23 +2688,28 @@ end
 -- Add (or with REMOVE, take out) rex-agents' PreInvocation hook in agy's hooks.json. Other
 -- hooks stay as they are; the file is backed up first.
 function M.agy_hook_install(remove)
-  local text = read_file(M.paths.agy_hooks)
-  local d = {}
-  if text then
-    local ok, parsed = pcall(M.read_json, M.paths.agy_hooks)
-    if not ok or type(parsed) ~= "table" then error("cannot read " .. M.paths.agy_hooks .. "; fix it first", 0) end
-    d = parsed
-    copy_file(M.paths.agy_hooks, M.paths.agy_hooks .. ".before-rex-agents")
-  end
-  if remove then
-    if d[AGY_HOOK_KEY] == nil then return "not installed" end
-    d[AGY_HOOK_KEY] = nil
-  else
-    d[AGY_HOOK_KEY] = { PreInvocation = { { type = "command", command = M.agy_hook_script(), timeout = 5 } } }
-  end
-  local dir = M.paths.agy_hooks:match("^(.*)/[^/]+$")
-  if dir then exec({ "mkdir", "-p", dir }) end
-  M.write_json(M.paths.agy_hooks, d, "600")
+  local path = M.paths.agy_hooks
+  local text = read_file(path)
+  -- Rex decodes [] and {} to the same Lua value. Keep the rest of the file in JSON.
+  local r = exec({ "/usr/bin/osascript", "-l", "JavaScript", "-e", [[
+    ObjC.import('Foundation')
+    function run(args) {
+      const bytes = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+      const hooks = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding)))
+      if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) throw Error('Expected hooks object')
+      const key = args[0]
+      if (args[1] === '') {
+        if (!(key in hooks)) return 'absent'
+        delete hooks[key]
+      } else hooks[key] = {PreInvocation: [{type: 'command', command: args[1], timeout: 5}]}
+      return JSON.stringify(hooks, null, 2)
+    }
+  ]], AGY_HOOK_KEY, remove and "" or M.agy_hook_script() }, { stdin = text or "{}" })
+  if not r or not r.ok or not r.stdout then error("cannot read " .. path .. "; fix it first", 0) end
+  if trim(r.stdout) == "absent" then return "not installed" end
+  if read_file(path) ~= text then error(path .. " changed; try again", 0) end
+  if text then write_file(path .. ".before-rex-agents", text, "600") end
+  write_file(path, r.stdout, "600")
   return remove and "removed" or "installed"
 end
 
@@ -2615,12 +2718,12 @@ end
 -- Agents whose tab was closed while panes.json still holds their conversation (for keep_missing),
 -- grouped by the session and tab they were in, the most recently seen first. A conversation running
 -- in another pane now is not listed. KEY is the group's first block ID.
-function M.closed_agents()
-  local closed, running = closed_and_running()
+function M.closed_agents(closed)
+  closed = closed or M.closed_conversations()
   -- a conversation saved in several closed panes is offered once, from the pane that saw it last
   local latest = {}
   for bid, e in pairs(closed) do
-    local cmd = M.join(e.revive)
+    local cmd = conversation(e.revive)
     local best = latest[cmd]
     if not best or (e.seen or 0) > (closed[best].seen or 0) or ((e.seen or 0) == (closed[best].seen or 0) and bid < best) then
       latest[cmd] = bid
@@ -2628,8 +2731,8 @@ function M.closed_agents()
   end
   local groups, by = {}, {}
   for bid, e in pairs(closed) do
-    if not running[M.join(e.revive)] and latest[M.join(e.revive)] == bid then
-      local k = tostring(e.session_id or e.session) .. "\0" .. tostring(e.window)
+    if latest[conversation(e.revive)] == bid then
+      local k = tostring(e.session_id or e.session) .. "\0" .. tostring(e.window_id or e.window)
       local g = by[k]
       if not g then
         g = { session = e.session, session_id = e.session_id, window = e.window, panes = {}, seen = 0 }
@@ -2669,8 +2772,9 @@ end
 -- Reopen closed group KEY as a new tab with its conversations: in its session if that is still
 -- open (or one with its name), else in a new session with its name.
 function M.reopen_closed(key)
+  local closed = M.closed_conversations()
   local g
-  for _, x in ipairs(M.closed_agents()) do if x.key == key then g = x end end
+  for _, x in ipairs(M.closed_agents(closed)) do if x.key == key then g = x end end
   if not g then return nil, "Nothing to reopen: those agents are open again or no longer saved." end
   local nodes = {}
   for _, p in ipairs(g.panes) do
@@ -2695,15 +2799,27 @@ function M.reopen_closed(key)
     sid, ids = r.session_id, r.initial_windows[1].block_ids
   end
   local messages = launch_all(sid, { ids }, launches)
-  -- the old entries are done: the watcher saves the new panes, and the group must not be offered again
-  local forgot = with_names_lock(function()
+  local started, submitted = 0, {}
+  for i, launch in ipairs(launches[1]) do
+    if launch.started then
+      started = started + 1
+      submitted[conversation(g.panes[i].revive)] = true
+    end
+  end
+  local forgot = started == 0 or with_names_lock(function()
     local snap = M.load_snap()
-    for _, p in ipairs(g.panes) do snap.panes[p.block_id] = nil end
+    -- Consume older copies too, but never a new publication made during launch.
+    for bid, old in pairs(closed) do
+      local current, id = snap.panes[bid], conversation(old.revive)
+      if submitted[id] and current and current.seen == old.seen and conversation(current.revive) == id then snap.panes[bid] = nil end
+    end
+    snap.generation = (snap.generation or 0) + 1
     M.write_json(M.paths.snap, snap, "600")
     return true
   end)
-  if not forgot then messages[#messages + 1] = "panes.json is busy; the closed entries go away after the next save" end
-  return { session_id = sid, session = target and target.label or g.session, window = label, panes = #nodes,
+  if not forgot then messages[#messages + 1] = "panes.json is busy; check running agents before retrying" end
+  if started < #nodes then messages[#messages + 1] = "Skipped conversations are still saved. Run rex-agents closed to retry." end
+  return { session_id = sid, session = target and target.label or g.session, window = label, panes = started, failed = #nodes - started,
     new_session = target == nil, messages = messages }
 end
 

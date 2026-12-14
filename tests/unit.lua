@@ -96,6 +96,27 @@ local flags = {
   { { "--permission-mode", "plan", "--from-pr=12", "prompt" }, { "--permission-mode", "plan" } },
 }
 for i, c in ipairs(flags) do check("claude_flags " .. i, A.claude_flags(c[1]), c[2]) end
+check("add-dir keeps quoted paths", A.claude_flags({ "--add-dir", "/tmp/My Repo", "--model", "opus" }),
+  { "--add-dir", "/tmp/My Repo", "--model", "opus" })
+
+do
+  local original, calls, failure = A.block_call, {}, nil
+  A.block_call = function(_, method, p)
+    calls[#calls + 1] = { method, p.parts or p.data }
+    if method == "input" and failure then return nil, failure end
+    return {}
+  end
+  A.type_into("s", "b", "echo 42")
+  A.type_into("s", "b", "")
+  check("native input submits together; staged commands only need Enter", calls,
+    { { "input", { { paste = "echo 42" }, { key = "enter" } } }, { "input", { { key = "enter" } } } })
+  calls, failure = {}, "timeout"
+  check("ambiguous input fails without replay", { select(2, A.type_into("s", "b", "cmd")), #calls }, { "timeout", 1 })
+  calls, failure = {}, "code=method_not_found"
+  A.type_into("s", "b", "cmd")
+  check("old servers receive one write", { #calls, calls[2] }, { 2, { "write", "cmd\r" } })
+  A.block_call = original
+end
 
 -- Antigravity CLI (agy): flags kept for a restart, the open conversation, config switch
 do
@@ -177,6 +198,17 @@ do
   local e = A.classify({ fg = "amp", pid = 42 })
   check("amp keeps its mode", e and { e.fresh, e.revive }, { { "amp", "--mode", "ultra" },
     { "amp", "--mode", "ultra", "threads", "continue", "T-01a05842-667a-70ab-89de-e50c2f667899" } })
+  local amp_argv = A.argv
+  local wrapped = { fg = "node", pid = 42, process = { foreground = { program_path = "/bin/amp" }, child = { pid = 99 } } }
+  A.argv = function() return { "node", "/bin/amp", "--no-tui" } end
+  local runner = A.classify(wrapped)
+  check("Rex program path identifies a Node wrapper", { runner.fresh, runner.agent_pid, runner.terminal_pid },
+    { { "amp", "--no-tui" }, 42, 99 })
+  A.argv = function() return { "node", "/other/script", "--no-tui" } end
+  check("an unrelated Node script is not Amp", A.classify(wrapped), nil)
+  A.argv = function() return { "renamed", "--no-tui" } end
+  check("Rex identifies a renamed program", A.classify(wrapped).kind, "amp-runner")
+  A.argv = amp_argv
   A.config.amp_flags = false
   e = A.classify({ fg = "amp", pid = 42 })
   check("amp_flags = false keeps the old commands", e and e.fresh, { "amp" })
@@ -200,7 +232,7 @@ do
   local c1, c2, c3 = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "33333333-3333-3333-3333-333333333333"
   local function claude(id, extra)
     local x = { kind = "claude", fresh = { "claude" }, revive = { "claude", "--resume", id }, cwd = "/p/app",
-      session = "Work", session_id = "session:w", window = "mobile", label = "server", seen = t0 + 100 }
+      session = "Work", session_id = "session:w", window = "mobile", label = "server", seen = t0 + 100, missing_since = os.time() - 601 }
     for k, v in pairs(extra or {}) do x[k] = v end
     return x
   end
@@ -217,7 +249,15 @@ do
   A.live_block_ids = function() return { ["block:5"] = true } end
   A.live_hub_names = function() return {} end
   check("conversation running elsewhere is not closed", #A.closed_agents(), 1)
+  A.live_block_ids = function() return {}, false end
+  check("incomplete session reads withhold all groups", #A.closed_agents(), 0)
   A.live_block_ids = function() return {} end
+  A.write_json(A.paths.snap, { panes = { a = claude(c1, { agent_pid = 1 }), b = claude(c2, { terminal_pid = 1 }),
+    c = claude(c3, { missing_since = os.time() }) } })
+  check("held agent, live terminal and fresh legacy close all stay hidden", #A.closed_agents(), 0)
+  A.write_json(A.paths.snap, { panes = { a = claude(c1, { window_id = "one" }), b = claude(c2, { window_id = "two" }) } })
+  check("same label in distinct windows stays separate", #A.closed_agents(), 2)
+  A.write_json(A.paths.snap, { panes = panes })
   local groups = A.closed_agents()
   check("closed agents by session and tab, newest first", { #groups, groups[1].window, groups[2].window, #groups[2].panes },
     { 2, "other", "mobile", 2 })
@@ -229,13 +269,17 @@ do
   local newer = A.template_newer(tpl)
   check("newer conversation for the same tab, pane and folder", { #newer, newer[1].label, newer[1].resume },
     { 1, "server", "claude --resume " .. c1 })
+  check("newest never borrows another project", #A.template_newer(tpl, { x = claude(c1, { session = "Other" }) }), 0)
+  check("ambiguous project names don't select a conversation", #A.template_newer(tpl, {
+    x = claude(c1), y = claude(c2, { session_id = "other", seen = t0 + 101 }) }), 0)
   tpl.saved_at = "2026-12-05 08:43"
   check("conversations older than the template are not newer", #A.template_newer(tpl), 0)
   tpl.saved_at = "2026-12-04 08:43"
   A.live_block_ids = function() return { ["block:9"] = true } end
-  panes["block:9"] = claude(c1, { label = "elsewhere" })
+  panes["block:9"] = claude(c1, { label = "elsewhere", revive = { "claude", "--model", "opus", "--resume", c1 } })
   A.write_json(A.paths.snap, { panes = panes }, "600")
   check("a newer conversation running now is left alone", #A.template_newer(tpl), 0)
+  check("model changes don't make a running conversation closed", A.closed_conversations()["block:1"], nil)
   panes["block:9"] = nil
   A.write_json(A.paths.snap, { panes = panes }, "600")
   A.live_block_ids = function() return {} end
@@ -275,6 +319,19 @@ do
   r = A.reopen_closed("block:4")
   check("reopen without its session creates one with its name", { calls[1][1], calls[1][2].label, r.new_session },
     { "session.create", "Work", true })
+  check("reopening consumes older copies of the same conversation", #A.closed_agents(), 0)
+  A.write_json(A.paths.snap, { panes = panes })
+  local start = A.start_command
+  A.start_command = function(sid, bid, line)
+    if bid == "new:1" then return nil, "pane is busy" end
+    return start(sid, bid, line)
+  end
+  r = A.reopen_closed("block:1")
+  check("partial reopen retains just the busy pane", { r.panes, r.failed, A.load_snap().panes["block:1"] == nil,
+    A.load_snap().panes["block:2"] ~= nil }, { 1, 1, true, true })
+  A.start_command, launched = start, {}
+  A.reopen_closed("block:2")
+  check("retry submits only the failed conversation", launched, { "new:0 claude --resume " .. c2 })
 
   check("grid of 1", A.grid({ "a" }), "a")
   local g4 = A.grid({ "a", "b", "c", "d" })
@@ -296,6 +353,13 @@ do
   check("agy hook absent", A.agy_hook_state(), "absent")
   A.agy_hook_install(false)
   check("agy hook installed", A.agy_hook_state(), "installed")
+  local f = assert(io.open(A.paths.agy_hooks, "w"))
+  f:write('{"other":{"PreInvocation":[],"extra":{},"value":null}}'); f:close()
+  A.agy_hook_install(false)
+  A.agy_hook_install(true)
+  check("hook edits preserve empty arrays, objects and null", A.read_file(A.paths.agy_hooks):gsub("%s", ""),
+    '{"other":{"PreInvocation":[],"extra":{},"value":null}}')
+  A.agy_hook_install(false)
   A.write_json(A.paths.agy_hooks, { hub = { Stop = { { type = "command", command = "hub" } } },
     ["rex-agents"] = A.read_json(A.paths.agy_hooks)["rex-agents"] }, "600")
   A.agy_hook_install(true)
@@ -608,6 +672,29 @@ do
   setup("inst-A"); ids = { "inst-A", "inst-B" }
   check("save skipped when the server restarts", A.save().skipped ~= nil, true)
 
+  for _, fg in ipairs({ "amp", "editor" }) do
+    setup("inst-A"); ids = { "inst-A", "inst-A" }
+    A.snapshot = function()
+      local v = idle_view()
+      v[1].windows[1].layout.fg = fg
+      return v
+    end
+    A.save()
+    local retained = A.load_snap().panes.b1
+    check("unreadable foreground preserves previous agent: " .. fg, retained and retained.uncertain, true)
+    A.snapshot = idle_view
+    check("unconfirmed agent not eligible: " .. fg, #A.revive_plan().todo, 0)
+  end
+  setup("old"); ids = { "new", "new", "new", "new" }
+  local scans = 0
+  A.snapshot = function()
+    scans = scans + 1
+    if scans == 1 then A.write_json(A.paths.snap, { generation = 1, server = "new", panes = {} }) end
+    return idle_view()
+  end
+  check("stale scan retries without resurrecting removed agent", { A.save().panes, scans }, { 0, 2 })
+  A.snapshot = idle_view
+
   setup("inst-A"); ids = { "inst-A", "inst-A" }
   check("exited under this server is dropped", A.save().panes, 0)
 
@@ -646,6 +733,7 @@ do
   local server, running, kind = "one", true, "claude"
   local process = { foreground = { pid = 42, name = "claude-version" } }
   local record = { owner = { pid = 42, name = "claude-version" }, program = "claude", reported_at = "today",
+    source = "detected", program_path = "/bin/claude",
     chosen = true, trusted = true, rule = "claude", command = { "claude", "secret-that-must-not-be-copied" } }
   local response, failure = { records = { record } }, nil
   A.block_call = function(_, method)
@@ -667,10 +755,16 @@ do
   check("native source does not replace legacy command", A.load_snap().panes.b.revive, { "claude", "--resume", "exact-id" })
   check("native metadata contains no reported command", A.read_file(A.paths.snap):find("secret-that-must-not-be-copied", 1, true), nil)
   check("native status shows live trust", A.status().rows[1].native.record.trusted, true)
+  local meta = A.status().rows[1].native.record
+  check("native status retains program identity", { meta.source, meta.program_path }, { "detected", "/bin/claude" })
   response, failure = nil, "timeout"
   A.save()
   check("API failure preserves positive evidence", { A.load_snap().panes.b.native.state, A.load_snap().panes.b.native.record.owner.pid },
     { "unavailable", 42 })
+  running, leaf.fg, leaf.pid = false, "editor", 77
+  process = { foreground = { pid = 77, name = "editor" } }
+  A.save()
+  check("temporary tool keeps the original native owner", A.load_snap().panes.b.native.record.owner.pid, 42)
   running, server, leaf.fg, leaf.pid = false, "two", "zsh", 99
   process = { foreground = { pid = 99, name = "zsh" } }
   A.save()
@@ -895,6 +989,16 @@ do
   A.revive(plan, { b = true }, function() end)
   check("pre-native Claude executes", #launched, 1)
 
+  response = { records = { { program = "claude", reported_at = "today", owner = { name = "other", pid = 123 } } } }
+  check("unmatched owner is not an empty list", { A.native_resume("s", "b").state, #A.revive_plan().todo }, { "unmatched", 0 })
+  local snapshot = A.load_snap()
+  A.config.agy = false
+  A.write_json(A.paths.snap, { panes = { b = { kind = "agy", revive = { "agy", "--conversation", "id" } } } })
+  response = { records = {} }
+  check("disabled agy stays out of revive even if saved", #A.revive_plan().todo, 0)
+  A.write_json(A.paths.snap, snapshot)
+  A.config.agy = nil
+
   response, failure = nil, "timeout"
   check("unreadable records still withhold it", #A.revive_plan().todo, 0)
   launched = {}
@@ -1036,7 +1140,10 @@ do
     { "Demo › Work", "Rex handles Claude recovery", false, 1 })
   A.revive_plan = eligible_plan
   answers, asked = { "demo", "fresh" }, {}
+  local scans = 0
+  A.closed_conversations = function() scans = scans + 1; return {} end
   actions.open_project(ctx)
+  check("one session scan for two dated templates", scans, 1)
   check("template picker shows count and saved time", { asked[1].items[1].detail, asked[1].items[1].subtitle },
     { "2 tabs", "Saved 2026-11-30 17:05" })
   check("fresh mode passed to CLI", panes[2], { "/test/rex-agents", "template-open", "demo", "--linger", "--fresh" })
@@ -1122,9 +1229,53 @@ do
     actions.park_session(ctx)
     check("park keeps session for " .. change .. " after save", closed, prior)
   end
+  current = view("Work", "/project")
+  current.windows[2] = { window_id = "w2", label = "Website", layout = { block_id = "b2", cwd = "/website", fg = "zsh" } }
+  answers, asked = { "Project", "One tab" }, {}
+  actions.save_session_template(ctx, {})
+  actions.save_tab_template(ctx, {})
+  check("session prompt counts all tabs", asked[1].title, "Save session as template (2 tabs)")
+  check("tab prompt stays scoped to the current tab", asked[2].title, "Save tab as template")
+  check("session saves both tabs", #A.read_json(A.template_path("Project")).windows, 2)
+  check("tab saves only the current tab", #A.read_json(A.template_path("One tab")).windows, 1)
+  local path, hub = A.template_path("Project"), A.config.hub
+  A.config.hub = true
+  local old = A.read_json(path)
+  for i, w in ipairs(old.windows) do
+    current.windows[i].layout.label = "logs"
+    w.layout.block = { label = "logs", cmd = "tail " .. w.label, hub_name = "log" .. i, hold = i == 1 }
+  end
+  A.write_json(path, old)
+  current.windows[1], current.windows[2] = current.windows[2], current.windows[1]
+  actions.save_session_template(ctx, { name = "Project" })
+  local wins = A.read_json(path).windows
+  local web, work = wins[1].layout.block, wins[2].layout.block
+  check("reordered tabs keep their own logs commands and names", { web.cmd, web.hub_name, web.hold, work.cmd, work.hub_name, work.hold },
+    { "tail Website", "log2", nil, "tail Work", "log1", true })
+  local prior_text = A.read_file(path)
+  rex.ui.pick, answers, asked = answer, { "keep", "replace" }, {}
+  actions.save_tab_template(ctx, { name = "Project" })
+  check("tab replacement explains scope", asked[1].items[2].title, "Replace 2 tabs with 1 tab")
+  check("decline keeps the session", A.read_file(path), prior_text)
+  actions.save_tab_template(ctx, { name = "Project" })
+  check("approve saves one tab with previous session backed up", { #A.read_json(path).windows, A.read_file(path .. ".bak") },
+    { 1, prior_text })
+  current.windows[2].layout = { direction = "horizontal", before = current.windows[2].layout,
+    after = { block_id = "b3", label = "logs", cwd = "/second", fg = "zsh" } }
+  actions.save_tab_template(ctx, { name = "Project" })
+  local split = A.read_json(path).windows[1].layout.split
+  check("ambiguous labels within one tab don't inherit commands", { split.before.block.cmd, split.after.block.cmd }, {})
+  rex.ui.pick = function()
+    A.write_json(path, { name = "Project", scope = "session", windows = wins, edited = true })
+    return "replace"
+  end
+  local confirmed = pcall(actions.save_session_template, ctx, { name = "Project" })
+  check("stale confirmation cannot overwrite a concurrent edit", { confirmed, A.read_json(path).edited }, { false, true })
+  A.config.hub = hub
   for _, action in ipairs({ "save_session_template", "save_tab_template" }) do
     current = view("Before", "/before")
-    rex.ui.input = function()
+    rex.ui.input = function(fields)
+      if action == "save_session_template" then check("singular session prompt", fields.title, "Save session as template (1 tab)") end
       current = view("After", "/after")
       return action
     end

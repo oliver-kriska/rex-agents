@@ -4,12 +4,12 @@
 --   rex-agents save                   record every pane's program (watch.lua does this continuously)
 --   rex-agents revive [--pick|--dry-run] [--save-first] [--pause]
 --                                     after a Rex server restart, retype each saved command into its pane
---   rex-agents template-save SESSION_ID [NAME] [--window WINDOW_ID]
+--   rex-agents template-save SESSION_ID [NAME] [--window WINDOW_ID] [--replace]
 --                                     save a session's tabs (or one tab) as ~/.config/rex/templates/NAME.json
 --   rex-agents template-open [NAME|--pick] [--fresh|--newest]
 --                                     open a template as a new session (continues saved conversations unless --fresh;
 --                                     --newest continues the conversations its panes went on to after it was saved)
---   rex-agents park SESSION_ID [NAME] save as a template with conversations, then offer to close the session
+--   rex-agents park SESSION_ID [NAME] [--replace] save conversations, then offer to close the session
 --   rex-agents template-list
 --   rex-agents closed [--json]         agents whose tab was closed, with their conversations, by session and tab
 --   rex-agents reopen [KEY|--pick]    reopen one of those as a new tab (its session, or a new one with its name)
@@ -36,9 +36,9 @@ rex-agents: remember what runs in each Rex pane and bring it back.
   rex-agents setup [--dry-run] [--uninstall] [--force] [--server ENDPOINT]
   rex-agents save
   rex-agents revive [--pick|--dry-run|--only IDS] [--save-first] [--pause]
-  rex-agents template-save SESSION_ID [NAME] [--window WINDOW_ID]
+  rex-agents template-save SESSION_ID [NAME] [--window WINDOW_ID] [--replace]
   rex-agents template-open [NAME|--pick] [--fresh|--newest]
-  rex-agents park SESSION_ID [NAME]
+  rex-agents park SESSION_ID [NAME] [--replace]
   rex-agents template-list
   rex-agents closed [--json]
   rex-agents reopen [KEY|--pick]
@@ -111,13 +111,19 @@ end
 
 local function cmd_revive(a)
   local pick, dry = flag(a, "--pick"), flag(a, "--dry-run") or flag(a, "--dry")
-  local only
-  for i, x in ipairs(a) do
-    if x == "--only" then
-      only = a[i + 1]
+  local only, i = nil, 2
+  while i <= #a do
+    local x = a[i]
+    if x == "--only" or x:match("^%-%-only=") then
+      if only ~= nil then error("--only may only be supplied once", 0) end
+      if x == "--only" then i = i + 1; only = a[i] else only = x:sub(8) end
       if only == nil or only:match("^%-%-") then error("--only requires comma-separated IDs (or an empty string)", 0) end
+    elseif x ~= "--pick" and x ~= "--dry" and x ~= "--dry-run" and x ~= "--save-first" and x ~= "--pause" and x ~= "--linger" then
+      error("unknown revive argument: " .. x, 0)
     end
+    i = i + 1
   end
+  if pick and dry then error("--pick cannot be combined with --dry-run", 0) end
   if only ~= nil and (pick or dry) then error("--only cannot be combined with --pick or --dry-run", 0) end
   if flag(a, "--save-first") then pcall(A.save) end
   local plan = A.revive_plan()
@@ -158,13 +164,29 @@ local function cmd_revive(a)
   A.revive(plan, chosen, print)
 end
 
+local function save_template(a, sid, name, win, view)
+  local r, conflict = A.template_save(sid, name, win, view, flag(a, "--replace"))
+  if not r then
+    error(string.format("Replacing %q with %q (tabs: %d → %d) requires --replace. Otherwise choose another name.",
+      conflict.previous, conflict.name, conflict.from, conflict.to), 0)
+  end
+  print(rex.json.encode({ saved = r.saved, windows = r.windows }))
+  return r
+end
+
 local function cmd_template_save(a)
   local p = positional(a)
   local win
-  for i, x in ipairs(a) do if x == "--window" then win = a[i + 1] end end
-  if not p[1] then error("usage: rex-agents template-save SESSION_ID [NAME] [--window WINDOW_ID]", 0) end
-  local r = A.template_save(p[1], p[2], win)
-  print(rex.json.encode({ saved = r.saved, windows = r.windows }))
+  for i, x in ipairs(a) do
+    if x == "--window" then
+      win = a[i + 1]
+      if not win or win:match("^%-%-") then error("--window requires a window ID", 0) end
+    elseif x:match("^%-%-") and x ~= "--replace" and x ~= "--linger" and x ~= "--pause" then
+      error("unknown template-save argument: " .. x, 0)
+    end
+  end
+  if not p[1] then error("usage: rex-agents template-save SESSION_ID [NAME] [--window WINDOW_ID] [--replace]", 0) end
+  save_template(a, p[1], p[2], win)
 end
 
 local function cmd_template_open(a)
@@ -178,11 +200,11 @@ local function cmd_template_open(a)
       rex.sleep(2)
       return
     end
-    local rows = {}
+    local rows, closed = {}, A.closed_conversations()
     for _, n in ipairs(names) do
       local ok, t = pcall(A.load_template, n)
       if ok and A.template_has_resume(t) then
-        local newer = #A.template_newer(t)
+        local newer = #A.template_newer(t, closed)
         if newer > 0 then
           rows[#rows + 1] = string.format("%s\tnewest\t%-24s continue newest conversations  (%d went on after %s)", n, n, newer, t.saved_at or "")
         end
@@ -212,18 +234,17 @@ end
 local function cmd_park(a)
   local p = positional(a)
   local sid, name = p[1], p[2]
-  if not sid then error("usage: rex-agents park SESSION_ID [NAME]", 0) end
+  if not sid then error("usage: rex-agents park SESSION_ID [NAME] [--replace]", 0) end
   local v = A.view(sid)
   if not v then error("session " .. sid .. " not found", 0) end
-  local r = A.template_save(sid, name, nil, v)
-  print(rex.json.encode({ saved = r.saved, windows = r.windows }))
+  local r = save_template(a, sid, name, nil, v)
   local busy = A.busy_claude(v)
   if #busy > 0 then
     local labels = {}
     for _, turn in ipairs(busy) do labels[#labels + 1] = turn.label end
     print("\nStill working: " .. table.concat(labels, ", ") .. "\nClosing now cuts those turns off.")
   end
-  print("\nReopen later with ⌘⇧T → " .. A.slug(r.name) .. " → continue conversations.")
+  print("\nReopen later with Agents: Open Project Template → " .. A.slug(r.name) .. " → continue conversations.")
   io.write(string.format("Close the %q session now? [y/N] ", v.label or sid)); io.flush()
   local ans = (io.read("*l") or ""):lower():gsub("%s", "")
   if ans == "y" or ans == "yes" then
@@ -252,7 +273,7 @@ end
 
 local function cmd_closed(a)
   local groups = A.closed_agents()
-  if flag(a, "--json") then print(A.encode(groups)); return end
+  if flag(a, "--json") then print(#groups == 0 and "[]" or A.encode(groups)); return end
   if #groups == 0 then print("No closed agents with saved conversations."); return end
   for _, g in ipairs(groups) do print(g.key .. "  " .. closed_row(g)) end
 end
@@ -273,6 +294,7 @@ local function cmd_reopen(a)
   print(string.format("reopened %d %s in %s%s", r.panes, r.panes == 1 and "agent" or "agents", tostring(r.session),
     r.new_session and " (new session)" or ""))
   for _, m in ipairs(r.messages or {}) do print(m) end
+  if r.failed > 0 then error(string.format("%d agents could not be reopened", r.failed), 0) end
 end
 
 local function cmd_agy_hook(a)
@@ -349,10 +371,12 @@ local function cmd_status(a)
   local pending, idle = 0, 0
   for _, r in ipairs(st.rows) do
     row(cut(r.session, 18), cut(r.window, 14), cut(r.label, 12), r.kind, r.hub_name or "-", r.state)
-    if r.native and (r.recovery_blocked or r.native.state == "reported" or r.native.state == "unavailable") then
-      local record = r.native.record
+    if r.native and (r.recovery_blocked or r.native.state == "reported" or r.native.state == "unavailable" or r.native.state == "unmatched") then
+      local record = r.native.record or (r.native_saved and r.native_saved.record)
       print("  native: " .. r.native.state .. (record and
         (record.trusted and " (trusted at observation)" or " (not trusted: " .. (record.untrusted_reason or "unknown") .. ")") or ""))
+      if record and record.source then print("  source: " .. record.source) end
+      if record and record.program_path then print("  program: " .. record.program_path) end
     end
     if r.recovery_blocked then print("  " .. r.recovery_blocked) end
     if r.pre_native then print("  last ran on a Rex server without native resume; Revive can bring it back") end
