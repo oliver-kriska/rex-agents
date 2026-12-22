@@ -7,7 +7,8 @@
 -- It saves once at start, every INTERVAL seconds, and SOON seconds after a pane starts a
 -- program, so a freshly started agent is on disk before the next server restart.
 -- After a server restart, the first save under the new server is followed by one notification
--- ("N panes can be brought back — press ⌘⇧B"); it never types into panes.
+-- ("N panes can be brought back — press ⌘⇧B"); it never types into panes. Ten minutes without a
+-- successful save also sends one.
 
 local here = debug.getinfo(1, "S").source:match("^@?(.*)/[^/]+$") or "."
 package.path = here .. "/../?.lua;" .. here .. "/?.lua;" .. package.path
@@ -15,6 +16,7 @@ local A = require("rex-agents.core")
 
 local INTERVAL = tonumber(rex.args.interval) or 120
 local SOON = tonumber(rex.args.soon) or 20
+local ALERT = tonumber(rex.args.alert) or 600 -- notify after this many seconds without a save
 
 -- The server of the last save before this watcher's own: a different one means the Rex server
 -- restarted (launchd starts the watcher again when its connection drops).
@@ -26,6 +28,26 @@ local function restart_notice()
   if ok and not r then return end -- no save under this server yet; try after the next one
   notice_done = true
   print(os.date("%Y-%m-%d %H:%M:%S") .. " restart notice: " .. (ok and r.why or ("failed: " .. tostring(r))))
+end
+
+-- Skipped and failed saves only reach the log, so say so once when they go on. Time asleep does
+-- not count: a gap between two tries adds at most two intervals. No sessions is not a miss.
+-- In a table: Rex can restore an older value of a plain upvalue after a caught error.
+local health = { tried_at = os.time(), missed = 0, alerted = false }
+local function track(ok, r)
+  local gap = os.time() - health.tried_at
+  health.tried_at = os.time()
+  if ok and (r.panes or r.idle) then
+    health.missed, health.alerted = 0, false
+    if r.idle then pcall(A.note_idle) end
+    return
+  end
+  health.missed = health.missed + math.max(0, math.min(gap, 2 * INTERVAL))
+  if health.alerted or health.missed < ALERT then return end
+  local called, done, how = pcall(A.missed_saves_notice, math.floor(health.missed / 60))
+  health.alerted = called and done -- a failed notification is tried again after the next miss
+  print(string.format("%s no save for %d s; notification: %s", os.date("%Y-%m-%d %H:%M:%S"), health.missed,
+    called and how or ("failed: " .. tostring(done))))
 end
 
 local last
@@ -41,6 +63,7 @@ local function save(why)
     print(string.format("%s saved %d panes (%s)", stamp, r.panes, why))
   end
   if ok and r.panes then last = r.panes end
+  track(ok, r)
   if ok and r.panes and not notice_done then restart_notice() end
   io.flush()
 end

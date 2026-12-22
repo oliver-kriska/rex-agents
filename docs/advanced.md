@@ -136,7 +136,7 @@ Those are the defaults. Set a key to `false` to disable its binding while keepin
 - Viewers replay their basename and argv through PATH, not their original absolute executable path. They do not add conversation discovery for unsupported agents.
 - Foreground shells, unrecognised programs and floating panes are not recorded as agents.
 - States include `running`, `not running`, `busy (different program)`, `cannot resume: REASON`, `pane missing`, and `already running (…)`. With hub enabled the additional name state is explained in [names-json.md](names-json.md).
-- `verify` checks commands, helper fields, watcher health and save age. `--against FILE` also reports lost entries and changed commands. Closed panes/exited programs warn; a previously saved pane still running but no longer recognised errors. Errors exit 1; warnings alone do not.
+- `verify` checks commands, helper fields, watcher health and save age. With sessions open and a watcher configured, a save older than 10 minutes is an error; just after the Mac wakes, wait two minutes and check again. `--against FILE` also reports lost entries and changed commands. Closed panes/exited programs warn; a previously saved pane still running but no longer recognised errors. Errors exit 1; warnings alone do not.
 
 Report agent and Rex versions when recognition breaks. Do not post complete state files, process environments or sensitive argv.
 
@@ -164,9 +164,10 @@ An unreadable foreground process or a temporary tool preserves the previous agen
 | `panes.prev.json` in that directory | Previous snapshot. |
 | `pending.json` in that directory | Copied commands retained until successfully started. |
 | `notified.json` in that directory | Server instance considered for a restart notification. |
+| `idle.json` in that directory | When the watcher last ran without open sessions to save, so `verify` does not report it as stuck. |
 | `last-template.json` in that directory | Last successfully opened template slug; atomic, mode 600. |
 | `names.json` in that directory | Private hub map, only with hub enabled. |
-| `names.lock` in that directory | Serialises final snapshot/map commits, not scans; expired locks are reclaimed only after checking owner PID/start time. |
+| `names.lock` in that directory | Serialises final snapshot/map commits, not scans; expired locks are reclaimed only after checking owner PID/start time. A failed release is logged, then retried by the same process or left to expire. `reclaim.guard` lets one process at a time do that. `names.lock.stale-*` holds unknown files from an abandoned lock and can be deleted. |
 | `labelled-start.lock` in that directory | Serialises labelled launches, with the same owner-aware expiry as `names.lock`. |
 | `~/Library/Logs/rex-agents.log` | Watcher saves, skipped saves and errors. |
 | `~/Library/LaunchAgents/com.rex-agents.watch.plist` | Watcher pinned to the setup endpoint. |

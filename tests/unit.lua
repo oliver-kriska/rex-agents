@@ -554,7 +554,7 @@ do
   for k, v in pairs(A) do saved[k] = v end
   local tmp = assert(A.exec({ "mktemp", "-d" })).stdout:gsub("%s+$", "")
   A.paths = { state = tmp, snap = tmp .. "/panes.json", names = tmp .. "/names.json", prev = tmp .. "/prev.json",
-    templates = tmp, last_template = tmp .. "/last.json" }
+    idle = tmp .. "/idle.json", templates = tmp, last_template = tmp .. "/last.json" }
   A.config = { hub = true, hub_env = false, labelled = {}, services = { labels = {} }, keep_missing = 100 }
   local leaf = { block_id = "b", label = "worker", fg = "amp", pid = 42, cwd = "/tmp/project" }
   local view = { session_id = "s", label = "Project", windows = { { label = "Work", layout = leaf } } }
@@ -636,10 +636,10 @@ do
   assert(made.ok, "unit temp directory")
   local tmp = made.stdout:gsub("%s+$", "")
   local saved = { snap = A.paths.snap, prev = A.paths.prev, names = A.paths.names, snapshot = A.snapshot, server_id = A.server_id,
-    legacy = A.legacy_server_id, watcher = A.watcher, state = A.paths.state }
+    legacy = A.legacy_server_id, watcher = A.watcher, state = A.paths.state, idle = A.paths.idle }
   A.paths.state = tmp
   A.paths.snap, A.paths.prev = tmp .. "/panes.json", tmp .. "/panes.prev.json"
-  A.paths.names = tmp .. "/names.json"
+  A.paths.names, A.paths.idle = tmp .. "/names.json", tmp .. "/idle.json"
   A.watcher = function() return { label = "test", loaded = true, pid = 123 } end
   local first = A.verify()
   check("verify before first save is informational", { #first.errors, table.concat(first.info, "\n"):find("no save yet", 1, true) ~= nil }, { 0, true })
@@ -704,6 +704,209 @@ do
   setup("999@Sun Nov 15"); ids = { "inst-A", "inst-A" }
   check("legacy alive_on of an older server is kept", A.save().panes, 1)
 
+  -- names.lock: a failed release must not block this process's later saves (its owner is alive,
+  -- so the lock never expires), and a retry must never free a lock that is in use.
+  -- luacheck: push ignore 122 (os.rename and io.open are replaced to inject failures)
+  do
+    local lock, real_rename, real_open, real_print = tmp .. "/names.lock", os.rename, io.open, print
+    local logs, hub = {}, A.config.hub
+    A.config.hub = false -- panes.json is then the last write before the release
+    _G.print = function(line)
+      if tostring(line):find("names.lock: ", 1, true) then logs[#logs + 1] = tostring(line) else real_print(line) end
+    end
+    local function sh(...) return A.exec({ ... }).ok end
+    local function held() return sh("test", "-e", lock) end
+    local function age() assert(sh("touch", "-t", "200001010000", lock)) end
+    local function save()
+      ids = { "inst-A", "inst-A" }
+      return A.save()
+    end
+    local function rename_fails(from, to)
+      if from == lock then return nil, "injected" end
+      return real_rename(from, to)
+    end
+    local real_write, real_exec = A.write_json, rex.exec
+    -- Run FN once a save has written panes.json, so only the release sees the injected failure.
+    local function after_commit(fn)
+      A.write_json = function(path, ...)
+        real_write(path, ...)
+        if path == A.paths.snap then fn() end
+      end
+    end
+    local function open_fails(path, mode)
+      if path == lock .. "/owner.json" and mode == "r" then return nil end
+      return real_open(path, mode)
+    end
+
+    setup("inst-A")
+    check("save leaves no lock", { save().panes, held() }, { 0, false })
+
+    -- What blocked v0.4.1's watcher for days: one failed subprocess or read around the release.
+    for _, case in ipairs({ "every subprocess times out", "one read fails" }) do
+      setup("inst-A")
+      after_commit(function()
+        if case == "one read fails" then
+          io.open = function(path, mode)
+            if path == lock .. "/owner.json" then io.open = real_open; return nil end
+            return real_open(path, mode)
+          end
+        else
+          rex.exec = function() return { ok = false, code = -1, timed_out = true, stdout = "", stderr = "" } end
+        end
+      end)
+      local saved_panes = save().panes
+      A.write_json, rex.exec, io.open = real_write, real_exec, real_open
+      check("release survives: " .. case, { saved_panes, held() }, { 0, false })
+      if held() then age() end
+      setup("inst-A")
+      check("the next save works: " .. case, save().panes, 0)
+      sh("rm", "-rf", lock)
+    end
+
+    setup("inst-A"); logs = {}
+    os.rename = rename_fails
+    check("failed rename keeps the save", { save().panes, held() }, { 0, true })
+    os.rename = real_rename
+    check("failed rename is logged", #logs == 1 and logs[1]:find("expires in 2 minutes", 1, true) ~= nil, true)
+    check("failed rename leaves no owner", A.read_file(lock .. "/owner.json"), nil)
+    age()
+    check("so it expires for any process", { save().panes, held() }, { 0, false })
+
+    local real_remove = os.remove
+    local function remove_fails(path)
+      if path == lock .. "/owner.json" then return nil, "injected" end
+      return real_remove(path)
+    end
+    for _, case in ipairs({ "rename", "read" }) do
+      setup("inst-A"); logs = {}
+      if case == "rename" then os.rename, os.remove = rename_fails, remove_fails else io.open = open_fails end
+      check("failed release (" .. case .. ") keeps the save", { save().panes, held() }, { 0, true })
+      check("failed release (" .. case .. ") is logged", #logs == 1 and logs[1]:find("names.lock: release failed", 1, true) ~= nil, true)
+      check("still failing (" .. case .. ") blocks and logs once", { save().skipped ~= nil, #logs }, { true, 1 })
+      os.rename, os.remove, io.open = real_rename, real_remove, real_open
+      check("next save (" .. case .. ") frees it", { save().panes, held() }, { 0, false })
+      check("retry (" .. case .. ") is logged", #logs == 2 and logs[2]:find("released on retry", 1, true) ~= nil, true)
+    end
+
+    -- the lock left by a failed release was replaced by a live process's lock
+    setup("inst-A")
+    os.rename, os.remove = rename_fails, remove_fails
+    save()
+    os.rename, os.remove = real_rename, real_remove
+    local other = A.read_json(lock .. "/owner.json")
+    other.nonce = "other"
+    A.write_json(lock .. "/owner.json", other, "600")
+    local before = A.read_file(lock .. "/owner.json")
+    age()
+    check("retry leaves another live owner alone", { save().skipped ~= nil, A.read_file(lock .. "/owner.json") == before }, { true, true })
+    assert(sh("rm", "-r", lock))
+    check("and saving resumes after it", { save().panes, held() }, { 0, false })
+
+    -- a save inside a save's commit: same process, lock in use
+    setup("inst-A")
+    local inner
+    A.write_json = function(path, ...)
+      if path == A.paths.snap and not inner then
+        inner = {}
+        age()
+        local held_by = A.read_file(lock .. "/owner.json")
+        inner = { save().skipped ~= nil, A.read_file(lock .. "/owner.json") == held_by }
+      end
+      return real_write(path, ...)
+    end
+    local outer = save()
+    A.write_json = real_write
+    check("a lock in use by this process is not taken, however old", inner, { true, true })
+    check("the outer save completes", { outer.panes, held() }, { 0, false })
+
+    -- v0.4.1 could die with only its temp file in the lock
+    setup("inst-A")
+    assert(sh("mkdir", lock) and sh("touch", lock .. "/owner.json.tmp-1-2"))
+    check("a new ownerless lock is respected", save().skipped ~= nil, true)
+    age()
+    check("an abandoned one with a temp file expires", { save().panes, held() }, { 0, false })
+    check("its contents are kept aside", sh("/bin/sh", "-c", 'test -e "$1".stale-*/owner.json.tmp-1-2', "sh", lock), true)
+
+    -- a crash can leave owner.json empty
+    setup("inst-A")
+    assert(sh("mkdir", lock) and sh("touch", lock .. "/owner.json"))
+    age()
+    check("an empty owner file expires", { save().panes, held() }, { 0, false })
+
+    -- another process replaces a dead lock between this one's checks and its move
+    for _, case in ipairs({ "owned", "ownerless" }) do
+      setup("inst-A")
+      assert(sh("mkdir", lock))
+      if case == "owned" then real_write(lock .. "/owner.json", { pid = 999999, started = "gone" }, "600") end
+      age()
+      rex.exec = function(argv, opts)
+        if argv[1] == "/bin/zsh" then
+          rex.exec = real_exec
+          assert(sh("rm", "-r", lock) and sh("mkdir", lock))
+          if case == "owned" then real_write(lock .. "/owner.json", { pid = 1, started = "live" }, "600") end
+        end
+        return real_exec(argv, opts)
+      end
+      check("a lock replaced meanwhile is left alone: " .. case, { save().skipped ~= nil, held() }, { true, true })
+      rex.exec = real_exec
+      assert(sh("rm", "-r", lock))
+    end
+
+    -- only one process at a time may clear a dead lock
+    local unpack_all = rawget(table, "unpack") or unpack -- Rex and the standalone runner differ
+    setup("inst-A")
+    assert(sh("mkdir", lock)); age()
+    rex.exec = function(argv, opts)
+      if argv[1] ~= "/bin/zsh" then return real_exec(argv, opts) end
+      local script = 'zmodload zsh/system; : >>| "$1"; zsystem flock "$1"; shift; "$@"'
+      return real_exec({ "/bin/zsh", "-fc", script, "guard", tmp .. "/reclaim.guard", unpack_all(argv) }, opts)
+    end
+    check("a guarded lock is left alone", { save().skipped ~= nil, held() }, { true, true })
+    rex.exec = real_exec
+    check("and cleared once the guard is free", { save().panes, held() }, { 0, false })
+
+    -- the Mac sleeps between creating the lock and recording its owner
+    setup("inst-A")
+    local real_time, slept = os.time, 0
+    rex.exec = function(argv, opts)
+      if argv[1] == "mkdir" and argv[2] == lock then slept = 300 end
+      return real_exec(argv, opts)
+    end
+    os.time = function(...) return real_time(...) + slept end
+    local late = save()
+    os.time, rex.exec = real_time, real_exec
+    check("no owner is recorded after a long sleep", { late.skipped ~= nil, A.read_file(lock .. "/owner.json") }, { true, nil })
+    assert(sh("rmdir", lock))
+
+    check("no staged or released leftovers", sh("/bin/sh", "-c", 'ls "$(dirname "$1")" | grep -E "names.lock.(owner|released)-"', "sh", lock), false)
+    _G.print, A.config.hub = real_print, hub
+  end
+  -- luacheck: pop
+
+  -- verify: an old save is a problem when a watcher should be saving
+  local live_ids, stub_id = A.live_block_ids, A.server_id
+  A.live_block_ids = function() return {} end
+  A.server_id = function() return "inst-A" end
+  for _, case in ipairs({ { 700, true, 1, 0 }, { 400, true, 0, 1 }, { 10, true, 0, 0 }, { 700, false, 0, 1 } }) do
+    A.watcher = function() return case[2] and { label = "test", loaded = true, pid = 123 } or nil end
+    A.write_json(A.paths.snap, { server = "inst-A", saved_at = os.time() - case[1], panes = {} })
+    local r, old = A.verify(), { 0, 0 }
+    for _, e in ipairs(r.errors) do if e:find("last save was", 1, true) then old[1] = old[1] + 1 end end
+    for _, e in ipairs(r.warnings) do if e:find("last save was", 1, true) then old[2] = old[2] + 1 end end
+    check(string.format("verify: save %d s old, watcher %s", case[1], tostring(case[2])), old, { case[3], case[4] })
+  end
+  A.watcher = function() return { label = "test", loaded = true, pid = 123 } end
+  A.write_json(A.paths.snap, { server = "inst-A", saved_at = 1, panes = {} })
+  check("verify: an old save is an error", #A.verify().errors, 1)
+  A.note_idle()
+  check("verify: no error when the watcher had nothing to save until now", #A.verify().errors, 0)
+  A.write_json(A.paths.idle, { at = os.time(), server = "inst-B" })
+  check("verify: an idle watcher on another server is no excuse", #A.verify().errors, 1)
+  assert(os.remove(A.paths.idle))
+  A.snapshot = function() return {} end
+  check("verify: an old save without open sessions is no error", #A.verify().errors, 0)
+  A.live_block_ids, A.server_id = live_ids, stub_id
+
   check("same_server plain", A.same_server("x", "x", {}), true)
   check("same_server other uuid", A.same_server("y", "x", {}), false)
   check("same_server nil", A.same_server(nil, "x", {}), false)
@@ -716,7 +919,7 @@ do
   A.config.labelled = labelled
 
   A.paths.snap, A.paths.prev = saved.snap, saved.prev
-  A.paths.names = saved.names
+  A.paths.names, A.paths.idle = saved.names, saved.idle
   A.paths.state = saved.state
   A.snapshot, A.server_id, A.legacy_server_id = saved.snapshot, saved.server_id, saved.legacy
   A.watcher = saved.watcher

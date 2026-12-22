@@ -254,7 +254,7 @@ Config edits apply on the watcher's next save and the next palette action, witho
 | `hub` | `false` | Only literal `true` enables hub integration. |
 | `hub_env` | `false` | With hub enabled, opt into the old `HUB_NAME=` launch prefix. Otherwise clients resolve names through `names.json`; nested agents do not inherit a generated environment name. |
 | `resume_prompt` | `nil` (off) | With hub enabled, send one initial prompt on eligible Claude conversation restores. Costs one turn per restored session; [temporary waiter workaround](docs/names-json.md#optional-resume-prompt). |
-| `notify` | `true` | Restart notification; `false` disables it. |
+| `notify` | `true` | Notifications after a restart and after 10 minutes without a save; `false` disables both. |
 | `keep_missing` | `604800` | Seconds to retain missing panes (one week). |
 | `agy` | `true` | Record and revive the Antigravity CLI (`agy`) like Amp. `false` ignores agy panes. |
 | `agy_native_resume` | `false` | Experimental. With `rex-agents agy-hook install`, add a Rex trust rule so Rex itself restores agy conversations after a server restart (Rex 1.0+); Revive then leaves those panes to Rex. Reload Rex config after changing it. |
@@ -289,7 +289,7 @@ Setup links use Homebrew's stable `opt` path. Rerunning it restarts the watcher 
 - **⌘⇧B does nothing:** reload config, check `keymap` and app shortcuts, try the palette action, and confirm `fzf` is on PATH.
 - **Nothing to bring back:** inspect `status` and `revive --dry-run`. A program may already be running, unrecognised, missing or unresumable. Saving cannot recover an ID already lost.
 - **No first save:** open a session and run `save`. On `main`, verify reports this as information; a missing/stopped watcher or invalid state remains a problem.
-- **Watcher missing or stale save:** run `rex-agents setup` from the intended Rex pane; inspect `~/Library/Logs/rex-agents.log`. Empty session lists deliberately skip saves.
+- **Watcher missing, stale save or “Sessions not saved” notification:** run `rex-agents verify`, then `rex-agents setup` from the intended Rex pane, which restarts the watcher; inspect `~/Library/Logs/rex-agents.log`. Empty session lists deliberately skip saves.
 - **No notification:** check `notify`, macOS permissions and watcher logs. A failed notification is not retried for that server instance.
 - **Cannot resume / already running:** read the reason in `status`; wrappers often need `running.socket`. [More diagnostic details](docs/advanced.md#recognition-and-status).
 - **Closed a session:** try Rex Undo Close first, then Reopen Closed Agents for saved conversations. A template also restores the saved layout.

@@ -172,10 +172,26 @@ for _, name in ipairs({ "names.lock", "labelled-start.lock" }) do
       assert(not A.exec({ "test", "-d", lock }).ok, "successful operation leaked lock")
     end
   end
+  -- A release that fails once must not block this live process.
+  local function use()
+    if name == "names.lock" then return A.save().panes == 0 end
+    return A.start_command("unused", "unused", "never typed", "lock_test", true) == true
+  end
+  local rename = os.rename
+  os.rename = function(from, to)
+    if from == lock then return nil, "injected" end
+    return rename(from, to)
+  end
+  assert(use(), "a failed release must not fail the operation")
+  os.rename = rename
+  assert(A.exec({ "test", "-d", lock }).ok, "the injected failure did not leave the lock")
+  run({ "touch", "-t", "200001010000", lock })
+  assert(use(), name .. ": a failed release blocks its own process")
+  assert(not A.exec({ "test", "-d", lock }).ok, "retried release leaked lock")
 end
 EOF
 rx 'do' "$T/locks.lua" root="$ROOT" >/dev/null
-ok "both locks: live owners protected, dead/reused PIDs and legacy locks expire, owner identity and cleanup checked"
+ok "both locks: live owners protected, dead/reused PIDs and legacy locks expire, failed releases retried, owner identity and cleanup checked"
 
 # ---- fixture
 cat > "$T/fixture.lua" <<EOF
@@ -296,6 +312,28 @@ watch_once "$T/local.lua"
 [ "$(wc -l <"$T/notified.txt")" -eq 1 ] || { cat "$T/notified.txt"; fail "the notice must not repeat for the same server"; }
 [ "$(stat -f %Lp "$T/agents/notified.json")" = 600 ] || fail "notified.json must be private"
 ok "restart notice: once per server, nothing typed, off with notify = false"
+
+# ---- saves that keep being skipped send one notification, then resume by themselves
+"$RA" save >/dev/null
+: >"$T/notified.txt"
+mkdir "$T/agents/names.lock"
+REX_AGENTS_CONFIG="$T/local.lua" REX_AGENTS_NOTIFY_CMD="$T/notify.sh" "$REX" --autostart=false -S "$URL" 'do' "$ROOT/rex-agents/watch.lua" --all interval=1 soon=3600 alert=3 >"$T/watch.log" 2>&1 &
+WATCH_PID=$!
+i=0; until [ -s "$T/notified.txt" ]; do
+  i=$((i + 1)); [ $i -lt 150 ] || { cat "$T/watch.log"; fail "no notification for skipped saves"; }; sleep 0.2
+done
+MISSED=$(grep -c "another save or agent publication" "$T/watch.log")
+i=0; until [ "$(grep -c "another save or agent publication" "$T/watch.log")" -ge $((MISSED + 2)) ]; do
+  i=$((i + 1)); [ $i -lt 100 ] || { cat "$T/watch.log"; fail "watcher stopped trying to save"; }; sleep 0.2
+done
+[ "$(cat "$T/notified.txt")" = "rex-agents|Sessions not saved for 0 min — run rex-agents verify" ] || { cat "$T/notified.txt" "$T/watch.log"; fail "one notification for skipped saves"; }
+GEN=$(jq .generation "$P")
+rmdir "$T/agents/names.lock"
+i=0; until [ "$(jq .generation "$P")" -gt "$GEN" ]; do
+  i=$((i + 1)); [ $i -lt 100 ] || { cat "$T/watch.log"; fail "saving did not resume"; }; sleep 0.2
+done
+stop_watch
+ok "skipped saves: one notification, and saving resumes"
 
 "$RA" save >/dev/null
 [ "$(jq '.panes | length' "$P")" = 12 ] || fail "restart must keep every saved pane"

@@ -29,6 +29,7 @@ M.paths.prev = M.paths.state .. "/panes.prev.json"
 M.paths.pending = M.paths.state .. "/pending.json"
 M.paths.names = M.paths.state .. "/names.json"
 M.paths.notified = M.paths.state .. "/notified.json"
+M.paths.idle = M.paths.state .. "/idle.json"
 M.paths.last_template = M.paths.state .. "/last-template.json"
 
 local REX_APP_BIN = HOME .. "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
@@ -168,14 +169,15 @@ end
 
 -- ---- small helpers ---------------------------------------------------------------------------
 
-local exec_deadline
+-- In a table: Rex can restore an older value of a plain upvalue after a caught error.
+local publication = { deadline = nil }
 local function exec(argv, opts)
   opts = opts or {}
   opts.env = opts.env or {}
   opts.env.PATH = opts.env.PATH or M.PATH
   opts.timeout = opts.timeout or 30
-  if exec_deadline then
-    local remaining = exec_deadline - os.time()
+  if publication.deadline then
+    local remaining = publication.deadline - os.time()
     if remaining <= 0 then error("agent publication deadline reached", 0) end
     opts.timeout = math.min(opts.timeout, remaining)
   end
@@ -1441,54 +1443,136 @@ local function process_start(pid)
 end
 
 local function lock_stat(path)
-  -- Also used for cleanup after the publication subprocess budget has expired.
-  local r = rex.exec({ "/usr/bin/stat", "-f", "%i %m", path }, { timeout = 1 })
+  local r = exec({ "/usr/bin/stat", "-f", "%i %m", path }, { timeout = 1 })
   if not r or not r.ok then return nil end
   local inode, modified = r.stdout:match("^(%d+) (%d+)")
   return inode, tonumber(modified)
 end
 
-local function release_lock(lock)
-  if lock.inode and lock_stat(lock.path) == lock.inode and read_file(lock.path .. "/owner.json") == lock.owner then
-    os.remove(lock.path .. "/owner.json")
-    rex.exec({ "/bin/rmdir", lock.path }, { timeout = 1 }) -- never remove unrelated contents
-  end
+local unreleased = {} -- lock path -> a finished lock this process could not release yet
+
+local function lock_log(lock, message)
+  print(string.format("%s %s: %s", os.date("%Y-%m-%d %H:%M:%S"), basename(lock.path), message))
 end
+
+-- Free a finished lock without a subprocess, which could time out and leave it behind. The nonce in
+-- owner.json makes LOCK.owner unique: a match is this lock, not a later one of the same process.
+-- A live owner's lock never expires, so a failed release must not be forgotten: it is kept and
+-- tried again before this process's next acquisition.
+local function release_lock(lock)
+  local owner_file, raw = lock.path .. "/owner.json", nil
+  for _ = 1, 3 do raw = raw or read_file(owner_file) end
+  local retried, why = unreleased[lock.path], "cannot read owner.json"
+  unreleased[lock.path] = nil
+  if raw and raw ~= lock.owner then
+    lock_log(lock, "not released, another owner holds it now")
+    return
+  end
+  if raw then
+    local moved = lock.path .. ".released-" .. lock.id
+    local freed, problem = os.rename(lock.path, moved)
+    if freed then
+      os.remove(moved .. "/owner.json")
+      os.remove(moved) -- an empty directory only; never removes unrelated contents
+      if retried then lock_log(lock, "released on retry") end
+      return
+    end
+    if os.remove(owner_file) then -- without an owner it expires, for other processes too
+      lock_log(lock, "release failed (" .. tostring(problem) .. "); it expires in 2 minutes")
+      return
+    end
+    why = problem
+  end
+  if not retried then
+    lock_log(lock, "release failed (" .. tostring(why) .. "); retrying before the next use")
+  end
+  unreleased[lock.path] = lock
+end
+
+-- Check and move under a guard: otherwise two processes reclaiming the same dead lock could move
+-- away the live one that replaced it. zsh does it all in one process with its own modules, so a
+-- timeout stops everything at once and the kernel then frees the guard.
+local RECLAIM = [==[
+zmodload zsh/system && zmodload -F zsh/stat b:zstat && zmodload -F zsh/files b:zf_mv || exit 2
+: >>| "$6" && zsystem flock -t 0 "$6" || exit 3
+zstat -A inode +inode -- "$1" && [[ $inode[1] == "$2" ]] || exit 1
+if [[ $3 == none ]]; then [[ ! -e "$1/owner.json" ]] || exit 1
+else [[ -f "$1/owner.json" && "$(<"$1/owner.json")" == "$4" ]] || exit 1; fi
+zf_mv -- "$1" "$5"
+]==]
+
+-- Move a lock aside when its owner is gone. Returns true when PATH is free again.
+local function reclaim_lock(path, id)
+  local inode, modified = lock_stat(path)
+  if not modified or os.time() - modified < 120 then return false end
+  local raw = read_file(path .. "/owner.json")
+  if not raw then
+    local exists = exec({ "test", "-e", path .. "/owner.json" })
+    if not exists or exists.ok then return false end -- unreadable is not an ownerless lock
+  elseif raw ~= "" then -- it is renamed into place complete, so an empty one is left from a crash
+    local ok, owner = pcall(rex.json.decode, raw)
+    if not ok or type(owner) ~= "table" or type(owner.pid) ~= "number" or owner.pid <= 0
+      or owner.pid % 1 ~= 0 or type(owner.started) ~= "string" or owner.started == "" then return false end
+    local started = process_start(owner.pid)
+    if started == nil or started == owner.started then return false end
+  end
+  local moved = path .. ".stale-" .. id
+  local r = exec({ "/bin/zsh", "-fc", RECLAIM, "reclaim", path, inode, raw and "owned" or "none",
+    ((raw or ""):gsub("\n+$", "")), moved, M.paths.state .. "/reclaim.guard" }, { timeout = 5 })
+  if not r or not r.ok then return false end
+  if raw then os.remove(moved .. "/owner.json") end
+  -- v0.4.1 and older could die leaving a temp file here. Unknown contents are kept, out of the way.
+  if not os.remove(moved) then lock_log({ path = path }, "moved an abandoned lock to " .. moved) end
+  return true
+end
+
+-- In a table: Rex can restore an older value of a plain upvalue after a caught error.
+local self = { serial = 0 } -- pid of the Rex process executing this Lua; locks taken
 
 local function acquire_lock(name)
   mkdir(M.paths.state)
   local path = M.paths.state .. "/" .. name
-  local r = exec({ "mkdir", path })
-  if not r or not r.ok then
-    local inode, modified = lock_stat(path)
-    if not modified or os.time() - modified < 120 then return nil end
-    local raw = read_file(path .. "/owner.json")
-    if not raw then
-      local exists = exec({ "test", "-e", path .. "/owner.json" })
-      if not exists or exists.ok then return nil end -- unreadable is not a legacy ownerless lock
-    end
-    if raw then
-      local ok, owner = pcall(rex.json.decode, raw)
-      if not ok or type(owner) ~= "table" or type(owner.pid) ~= "number" or owner.pid <= 0
-        or owner.pid % 1 ~= 0 or type(owner.started) ~= "string" or owner.started == "" then return nil end
-      local started = process_start(owner.pid)
-      if started == nil or started == owner.started then return nil end
-    end
-    release_lock({ path = path, inode = inode, owner = raw })
-    r = exec({ "mkdir", path })
-  end
-  if not r or not r.ok then return nil end
-  local lock = { path = path, inode = lock_stat(path) }
-  local ok, err = pcall(function()
-    -- The subprocess's parent is the Rex process executing this Lua, not the terminal shell.
+  if unreleased[path] then release_lock(unreleased[path]) end
+  if not self.pid then
+    -- The subprocess's parent is that Rex process, not the terminal shell.
     local p = exec({ "/bin/sh", "-c", "printf '%s\\n' \"$PPID\"" })
-    local pid = p and p.ok and tonumber(p.stdout)
-    local started = pid and process_start(pid)
-    if not lock.inode or not started then error("cannot identify lock owner", 0) end
-    M.write_json(path .. "/owner.json", { pid = pid, started = started }, "600")
+    self.pid = p and p.ok and tonumber(p.stdout) or nil
+  end
+  -- Read each time: ps prints local time, so a cached one looks like another process after travel.
+  local started = self.pid and process_start(self.pid)
+  if not started then error("cannot identify lock owner", 0) end
+  self.serial = self.serial + 1
+  local id = string.format("%d-%d-%d-%d", self.pid, os.time(), self.serial, math.random(1, 1e9))
+  local lock = { path = path, id = id,
+    owner = M.encode({ pid = self.pid, started = started, nonce = id }) .. "\n" }
+  -- Written beside the lock and renamed into it: dying on the way leaves at worst an empty
+  -- directory, which expires.
+  local staged = path .. ".owner-" .. id
+  local function take()
+    local r = exec({ "mkdir", path })
+    return r and r.ok
+  end
+  local ok, taken = pcall(function()
+    write_file(staged, lock.owner, "600")
+    local since = os.time()
+    if not take() then
+      if not reclaim_lock(path, id) then return false end
+      since = os.time()
+      if not take() then return false end
+    end
+    -- The Mac slept in between: the directory may have expired and be another process's now.
+    if os.time() - since > 60 then return false end
+    local placed, why = os.rename(staged, path .. "/owner.json")
+    if not placed then
+      os.remove(path)
+      error("cannot record lock owner: " .. tostring(why), 0)
+    end
+    return true
   end)
-  lock.owner = read_file(path .. "/owner.json")
-  if not ok then release_lock(lock); error(err, 0) end
+  if not ok or not taken then os.remove(staged) end
+  if not ok then error(taken, 0) end
+  if not taken then return nil end
+  unreleased[path] = nil
   return lock
 end
 
@@ -1537,7 +1621,7 @@ local function scan()
   local server = M.server_id()
   local views = M.snapshot()
   if #views == 0 then
-    return { skipped = "no sessions visible yet, kept the previous save" }
+    return { skipped = "no sessions visible yet, kept the previous save", idle = true }
   end
   local now = os.time()
   local panes, live, count, legacy, pids = {}, {}, 0, {}, {}
@@ -1827,7 +1911,12 @@ function M.verify(against)
   local age = snap.saved_at and (os.time() - snap.saved_at)
   note("%d entries, %d live agents, last save %s", count, agents, age and (age .. " s ago") or "unknown")
   if no_cmd > 0 then note("%d closed panes can't be resumed (e.g. Claude Code without a session ID); kept up to %d days", no_cmd, math.floor(M.config.keep_missing / 86400)) end
-  if age and age > 300 then warn("last save was %d s ago (the watcher saves every 2 min)", age) end
+  local ok_idle, idle = pcall(M.read_json, M.paths.idle)
+  local idle_at = ok_idle and type(idle) == "table" and idle.server == M.server_id() and tonumber(idle.at) or 0
+  if age and age > 600 and os.time() - idle_at > 600 and w and #views > 0 then
+    err("last save was %d min ago, but the watcher should save every 2 min. If this Mac just woke up, check again in 2 minutes. "
+      .. "Otherwise see ~/Library/Logs/rex-agents.log and restart the watcher: launchctl kickstart -k gui/$(id -u)/%s", math.floor(age / 60), w.label)
+  elseif age and age > 300 then warn("last save was %d s ago (the watcher saves every 2 min)", age) end
   local server = M.server_id()
   if server and snap.server and not M.same_server(snap.server, server, {}) then
     warn("the last save is from before the Rex server restarted (%s, now %s)", snap.server, server)
@@ -2017,9 +2106,9 @@ function M.publish_started(sid, bid, requested_name, budget)
       rex.sleep(0.2)
     until false
   end
-  exec_deadline = deadline
+  publication.deadline = deadline
   local ok, result = pcall(publish)
-  exec_deadline = nil
+  publication.deadline = nil
   if not ok or not result then
     return ("agent PID publication unconfirmed within %ds; watcher will retry"):format(budget or 10)
       .. (not ok and (": " .. tostring(result)) or "")
@@ -2245,6 +2334,17 @@ function M.notify(title, text)
   if not r then return nil, err end
   if not r.ok then return nil, trim((r.stderr or "") ~= "" and r.stderr or ("exit " .. tostring(r.code))) end
   return true
+end
+
+-- The watcher found no sessions to save. verify must not call that a stuck watcher.
+function M.note_idle() M.write_json(M.paths.idle, { at = os.time(), server = M.server_id() }, "600") end
+
+-- Tell the user that the watcher has not managed to save for MINUTES. Returns done, what happened.
+function M.missed_saves_notice(minutes)
+  if M.config.notify == false then return true, "off (notify = false)" end
+  local ok, err = M.notify("rex-agents", string.format("Sessions not saved for %d min — run rex-agents verify", minutes))
+  if not ok then return false, "notify failed: " .. tostring(err) end
+  return true, "sent"
 end
 
 -- Called by the watcher after each save until it returns non-nil. PREV is panes.json's server from
