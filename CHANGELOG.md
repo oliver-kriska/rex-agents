@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## v0.4.2 (2026-12-22)
+
+**The watcher could stop saving without telling you.** If removing its own lock failed once, every later save was skipped until the watcher restarted, and Revive would have used old data. This affects v0.4.1 and earlier. After upgrading, run `rex-agents setup` from a Rex pane to restart the watcher with the new code.
+
+- Releasing a lock no longer runs outside commands that can time out. If a release still fails, the watcher logs it, then retries or lets the lock expire after two minutes.
+- Two processes can no longer clear the same abandoned lock at once and both go on.
+- A watcher that died while taking a lock could leave one that never expired. Such a lock now expires after two minutes, and any unknown files in it are kept in a `.stale-*` directory beside it.
+- You get one notification after 10 minutes without a successful save, not counting sleep (`notify = false` turns it off).
+- `rex-agents verify` now fails, instead of warning, when sessions are open and the watcher's last save is more than 10 minutes old.
+- CI now uses mise 2026.12.15 and mise-action 5.6.2.
+
 ## v0.4.1 (2026-12-14)
 
 This patch updates development tools and CI only. The installed extension is identical to v0.4.0. If you're already running v0.4.0, you can skip this upgrade.
