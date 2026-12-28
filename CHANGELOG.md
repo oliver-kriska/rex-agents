@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fixed: `pr_not_found_hint` in `rex-agents.local.lua` had no effect.
+- That hint is now also shown when it is not clear which session made the PR.
+- `pr` no longer starts a second copy when the session was resumed elsewhere while the question was open, or is just starting.
+- `pr` lets you choose instead of jumping when some Claude session files could not be read.
+- Resuming in the old pane publishes the hub name at once and warns about unfinished text there.
+- CI now uses mise 2026.12.20 and mise-action 5.7.1.
+
 ## v0.5.0 (2026-12-28)
 
 - New: **Agents: Go to PR Session** and `rex-agents pr NUMBER|LINK` show the Claude Code session that made a GitHub pull request. If it is not clear which session that was, you choose from a list. A session that is not running resumes only when you say so, in its old pane if that is free or in a new tab.

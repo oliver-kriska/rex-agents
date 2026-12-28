@@ -213,14 +213,15 @@ For **Rex** IDs, run `rex --autostart=false -S "$REX_SERVER" ls --json`, then `r
 
 ### Go to the session that made a PR
 
-Give **Agents: Go to PR Session** or `rex-agents pr` a number (`123`, `#123`) or a GitHub pull request link, with anything after the number. It shows the tab of the Claude Code session that made the PR.
+Give **Agents: Go to PR Session** a number (`123`, `#123`) or a GitHub pull request link, with anything after the number. In a terminal, use `rex-agents pr 123` or `rex-agents pr '#123'` (quoted). It shows the tab of the Claude Code session that most likely made the PR.
 
-- Claude Code also records PRs that a session only looked at. The maker is the one session that first mentions the PR within a minute of its creation, which `gh` looks up. Without exactly one such session, you get the list and choose.
+- Claude Code also records PRs that a session only looked at. The likely maker is the one session that first mentions the PR from 30 seconds before to a minute after its creation, which `gh` looks up. Without exactly one such session, without `gh`, or when some session files cannot be read, you get the list and choose.
 - A number used in several repositories asks which one; a link is exact.
-- The list says where each session is. One that runs in a pane is shown at once. For one that does not run, you choose: resume it in a new tab, or in its old pane if that pane is still there and is an empty shell. A pane that runs something else is never typed into.
-- Without a terminal to ask in (a script or an agent), `pr` prints the list instead. Use `--session ID`, then `--reopen` for a new tab or `--old-pane`.
+- The list says where each session is. One that runs in a pane is shown at once. For one that does not run, you choose: resume it in a new tab, or in its old pane if rex-agents still remembers that pane and it is an empty shell. It forgets the pane about two minutes after you quit Claude yourself. A pane that runs something else is never typed into; clear unfinished text in an empty shell first.
+- A new tab opens in the conversation's last known Rex session if that is still open, otherwise in the current one.
+- Without a terminal to ask in (a script or an agent), `pr` prints the list instead. Use `--session` with a Claude session ID from the list, then `--reopen` for a new tab or `--old-pane`.
 - From a terminal, the Rex app switches only when exactly one is connected, or when you name it with `--client`. Otherwise the tab is selected and you open the session yourself.
-- Claude Code only. It needs a signed-in `gh`, and [ripgrep](https://github.com/BurntSushi/ripgrep) to be fast with many saved sessions.
+- Claude Code only. [ripgrep](https://github.com/BurntSushi/ripgrep) keeps it fast with many saved sessions.
 
 ## Optional features
 
@@ -268,7 +269,7 @@ Config edits apply on the watcher's next save and the next palette action, witho
 | `hub_env` | `false` | With hub enabled, opt into the old `HUB_NAME=` launch prefix. Otherwise clients resolve names through `names.json`; nested agents do not inherit a generated environment name. |
 | `resume_prompt` | `nil` (off) | With hub enabled, send one initial prompt on eligible Claude conversation restores. Costs one turn per restored session; [temporary waiter workaround](docs/names-json.md#optional-resume-prompt). |
 | `notify` | `true` | Notifications after a restart and after 10 minutes without a save; `false` disables both. |
-| `pr_not_found_hint` | none | Text added when `pr` finds no session, such as where to look next. |
+| `pr_not_found_hint` | none | Text shown when `pr` finds no session or is not sure which one, such as where to look next. |
 | `keep_missing` | `604800` | Seconds to retain missing panes (one week). |
 | `agy` | `true` | Record and revive the Antigravity CLI (`agy`) like Amp. `false` ignores agy panes. |
 | `agy_native_resume` | `false` | Experimental. With `rex-agents agy-hook install`, add a Rex trust rule so Rex itself restores agy conversations after a server restart (Rex 1.0+); Revive then leaves those panes to Rex. Reload Rex config after changing it. |

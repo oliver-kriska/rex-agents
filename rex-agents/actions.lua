@@ -319,9 +319,10 @@ return function(opts)
           by[x.id] = x
           items[#items + 1] = { id = x.id, icon = "terminal", title = x.name, subtitle = x.note .. " · " .. x.folder, detail = P.when(x.used) }
         end
+        if P.hint() then items[#items + 1] = { id = "none", icon = "folder", title = "None of these", subtitle = P.hint() } end
         local id = prompt("pick", { title = "Not sure: " .. why .. ". Choose one:", items = items, confirm = "Go" }, fallback)
-        if not id then return end
-        s = by[id]
+        s = by[id or "none"]
+        if not s then return end
       end
       P.place(P.describe(s), P.world()) -- again: the list can stay open for a while
       if s.state == "elsewhere" then return say(s.name .. " is running, but not in a tab of this Rex server.") end

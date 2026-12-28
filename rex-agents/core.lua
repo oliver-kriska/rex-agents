@@ -68,7 +68,7 @@ local function default_config()
     -- trust the resume command that rex-agents' agy hook reports, so Rex itself restores agy
     -- (install the hook with: rex-agents agy-hook install)
     agy_native_resume = false,
-    -- added to "No Claude session on this Mac mentions PR #N." (rex-agents pr)
+    -- where to look when rex-agents pr finds no session or is not sure which one
     pr_not_found_hint = nil,
   }
 end
@@ -131,6 +131,10 @@ local function build_config(text)
       if extra.resume_prompt ~= nil then
         assert(type(extra.resume_prompt) == "string", "resume_prompt must be a string")
         config.resume_prompt = extra.resume_prompt
+      end
+      if extra.pr_not_found_hint ~= nil then
+        assert(type(extra.pr_not_found_hint) == "string", "pr_not_found_hint must be a string")
+        config.pr_not_found_hint = extra.pr_not_found_hint
       end
     end
   end
@@ -2645,7 +2649,7 @@ local function launch_all(sid, block_ids, launches)
       for j, launch in ipairs(list) do
         if launch.cmd and (launch.labelled ~= nil) == labelled_first then
           local ok, detail = M.start_command(sid, block_ids[i][j],
-            launch.cmd, launch.labelled, launch.hold, M.agent_command(launch.cmd), launch.hub_name)
+            launch.cmd, launch.labelled, launch.hold, launch.agent or M.agent_command(launch.cmd), launch.hub_name)
           launch.started = not not ok
           if detail then messages[#messages + 1] = (launch.label or "pane") .. ": " .. (ok and "warning: " or "skipped: ") .. detail end
         end
@@ -2958,6 +2962,7 @@ function M.resume_claude(id, cwd, label, at, sid)
   local layout = rex_layout({ block = { label = saved and saved.label, cwd = cwd, cmd = cmd, resume = cmd,
     hub_name = saved and saved.hub_name } }, false, not at and hub_namer(target.label) or nil, launches[1])
   if at then
+    launches[1][1].agent = M.agent_command(launches[1][1].cmd) -- not recognised behind "cd"
     launches[1][1].cmd = "cd " .. M.join({ cwd }) .. " && " .. launches[1][1].cmd
   else
     local r, err = session_call("session.new_window", { session_id = target.session_id, window_label = label, layout = layout },

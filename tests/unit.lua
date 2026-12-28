@@ -75,6 +75,10 @@ do
   check("status exposes reload warning", A.status().warnings[1], A.config_warning)
   check("verify exposes reload warning", A.verify().warnings[1], A.config_warning)
   for key, value in pairs(saved) do A[key] = value end
+  reload('return {pr_not_found_hint="Ask the finder."}')
+  check("pr hint is read from the config file", require("rex-agents.pr").not_found({ number = 7 }),
+    "No Claude session on this Mac mentions PR #7. Ask the finder.")
+  check("pr hint must be text", select(2, reload("return {pr_not_found_hint=7}")):match("pr_not_found_hint must be a string") ~= nil, true)
   os.remove(A.paths.config)
   check("config deletion restores defaults", A.reload_config(), true)
   check("deletion clears additions and warning", { #A.config.viewers, #A.config.shells, A.config_warning == nil, shell_set["custom-shell"] == nil },
@@ -1582,6 +1586,12 @@ do
     check(tool .. ": first record counts", prs[1].sessions[1].first, made + 2)
     check(tool .. ": no such PR", #P.find({ number = 8 }), 0)
   end
+  A.exec = function(argv, o)
+    if argv[1] ~= "rg" and argv[1] ~= "find" then return exec(argv, o) end
+    local line = '{"type":"pr-link","sessionId":"maker","prNumber":7,"prRepository":"o/r","timestamp":"2026-01-31T10:20:32Z"}'
+    return { ok = false, code = 2, stdout = tmp .. "/a/maker.jsonl:" .. line .. "\n", stderr = "x.jsonl: Permission denied" }
+  end
+  check("incomplete search: not sure", (P.creator(P.find({ number = 7 })[1], made)), nil)
   A.exec = exec
   local pr = { sessions = { { id = "x", first = made + 5 }, { id = "y", first = made + 50 } } }
   check("two close sessions: not sure", (P.creator(pr, made)), nil)

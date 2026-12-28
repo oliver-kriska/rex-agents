@@ -84,6 +84,7 @@ cat > "$T/local.lua" <<EOF
 return {
   hub = true,
   hub_env = true,
+  pr_not_found_hint = "Ask the test finder.",
   viewers = { "btop" },
   labelled = { hub = { cwd_suffix = "/hub-live", cmd = { "$T/bin/hub-server", "start", "two words", "$T/ready" },
     ready = { path = "$T/ready", timeout = 5 } } },
@@ -1210,9 +1211,10 @@ done
 other_tab
 refused "Not sure which session.*no session mentions" 9
 grep -q "$PR_LIVE" "$T/pr.txt" || fail "pr 9 lists the session that mentions it"
+grep -q "Not in the list[?] Ask the test finder[.]" "$T/pr.txt" || fail "pr 9 shows the hint"
 refused "Not sure which session.*offline" 99
 refused "github.com/o/two/pull/10 " 10
-refused "No Claude session on this Mac mentions PR #12" 12
+refused "No Claude session on this Mac mentions PR #12[.] Ask the test finder[.]" 12
 refused "Not a PR number" nonsense
 refused "does not mention this PR" 7 --session nope
 "$RA" pr 9 --session "$PR_LIVE" >/dev/null && [ "$(active_window)" = "$MWIN" ] || fail "pr --session goes to the chosen one"
@@ -1260,6 +1262,7 @@ back() { # back REASON: the conversation runs again
 other_tab
 ask list 9
 wait_for "$ASK" list 'open in Prs › go'
+wait_for "$ASK" list 'not in the list[?] Ask the test finder'
 rx send-key -s "$ASK" -b "$PICKER" enter
 i=0; until [ "$(active_window)" = "$MWIN" ]; do i=$((i + 1)); [ $i -lt 50 ] || { pane "$ASK" list; fail "choosing a running session goes to it"; }; sleep 0.1; done
 quit_closed
@@ -1290,6 +1293,20 @@ back "busy pane: resumed in a new tab"
 [ "$(tabs)" = $((n + 2)) ] || fail "busy pane: opens a new tab"
 rx block call -s "$MSID" -b "$PBID" process | jq -e '.foreground.name == "sleep"' >/dev/null || fail "busy pane: left alone"
 ok "pr asks in a terminal: running, old pane free, old pane busy, cancel"
+
+# Resumed elsewhere while the question is open, and still starting (no session record yet).
+quit_closed
+ask stale 8
+n=$(tabs)
+LATE=$(rx run -s "$ASK" --label late --keep-open --json -- env FAKE_SESSION_DELAY=60 claude --resume "$PR_CLOSED" | jq -r '.block_ids[0]')
+back "late: started elsewhere"
+rx send-key -s "$ASK" -b "$PICKER" enter
+wait_for "$ASK" stale 'my work: PrAsk'
+[ "$(tabs) $(closed_pid | wc -l | tr -d ' ')" = "$n 1" ] || fail "stale question started a second copy"
+"$RA" pr 8 --reopen --in "$MSID" >"$T/pr.txt" || { cat "$T/pr.txt"; fail "pr --reopen on a starting session"; }
+[ "$(tabs) $(closed_pid | wc -l | tr -d ' ')" = "$n 1" ] || { cat "$T/pr.txt"; fail "a starting session was started twice"; }
+rx block close -s "$ASK" "$LATE"
+ok "pr: no second copy when resumed during the question or still starting"
 
 
 # ---- upgrade from a server without native resume (REX_UPGRADE_BIN=preview.25 or newer, with a

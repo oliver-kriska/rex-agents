@@ -505,6 +505,7 @@ local function cmd_pr(a)
       if not can_ask then
         print("Sessions that mention it:")
         for _, x in ipairs(pr.sessions) do row(x) end
+        if P.hint() then print("Not in the list? " .. P.hint()) end
         error("choose one with --session ID", 0)
       end
       local items, by = {}, {}
@@ -512,7 +513,7 @@ local function cmd_pr(a)
         by[x.id] = x
         items[k] = { id = x.id, title = x.name, subtitle = x.note .. "; " .. x.folder .. "; last used " .. P.when(x.used) }
       end
-      local id = ask("Sessions that mention it", items)
+      local id = ask("Sessions that mention it" .. (P.hint() and " · not in the list? " .. P.hint() or ""), items)
       if not id then return end
       s = by[id]
     end
@@ -538,12 +539,20 @@ local function cmd_pr(a)
       end
       how = ask(s.name .. ": " .. s.note, P.choices(s))
       if how ~= "pane" and how ~= "tab" then return end
+      -- The question can stay open for a while: it may run by now, or its old pane may be in use.
+      local old = s.at
+      P.place(s, P.world())
+      if s.state == "elsewhere" then error("That session is running now, but not in a tab of this Rex server.", 0) end
+      if how == "pane" and s.state == "pane" and s.at.block_id ~= old.block_id then error("Its old pane changed; try again.", 0) end
     end
+    if s.state == "open" then how, at = nil, s.at end
     if how == "pane" and s.state ~= "pane" then error("Its old pane cannot be used: " .. s.note, 0) end
-    at = A.resume_claude(s.id, s.cwd, s.name, how == "pane" and s.at or nil, opt["--in"] or own_session())
-    for _, m in ipairs(at.messages) do print(m) end
-    if not at.started then error("The conversation could not be started in " .. tostring(at.session), 0) end
-    print("resumed in " .. tostring(at.session))
+    if how then
+      at = A.resume_claude(s.id, s.cwd, s.name, how == "pane" and s.at or nil, opt["--in"] or own_session())
+      for _, m in ipairs(at.messages) do print(m) end
+      if not at.started then error("The conversation could not be started in " .. tostring(at.session), 0) end
+      print("resumed in " .. tostring(at.session))
+    end
   end
   P.focus(at)
   local shown, note = show_in_app(at, opt["--client"])

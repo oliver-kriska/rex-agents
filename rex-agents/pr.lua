@@ -79,7 +79,7 @@ function P.find(ref, timeout)
   local rg = A.exec({ "sh", "-c", "command -v rg" })
   local argv
   if rg and rg.ok then
-    argv = { "rg", "--no-config", "-uu", "--no-messages", "--no-heading", "--color=never", "-N", "-H", "--max-depth", "2",
+    argv = { "rg", "--no-config", "-uu", "--no-heading", "--color=never", "-N", "-H", "--max-depth", "2",
       "-g", "*.jsonl", "-e", pattern, root }
   else -- much slower
     argv = { "find", root, "-mindepth", "2", "-maxdepth", "2", "-name", "*.jsonl", "-exec", "grep", "-HE", pattern, "{}", "+" }
@@ -90,7 +90,10 @@ function P.find(ref, timeout)
       .. (err and " " .. tostring(err) or ""), 0)
   end
   if r.stdout == "" and not r.ok and r.code ~= 1 then error("Could not search " .. root .. " " .. trim(r.stderr or ""), 0) end
-  return P.group(r.stdout, ref)
+  local prs = P.group(r.stdout, ref)
+  -- An unreadable file may hold the real maker: then nothing is chosen automatically.
+  if r.code == 2 or (r.stderr or ""):match("%S") then for _, pr in ipairs(prs) do pr.incomplete = true end end
+  return prs
 end
 
 function P.created_at(pr)
@@ -107,6 +110,7 @@ end
 
 -- The one session whose first record is close to the creation time; otherwise nil and why not.
 function P.creator(pr, created, why)
+  if pr.incomplete then return nil, "some Claude session files could not be read" end
   if not created then return nil, why end
   local close = {}
   for _, s in ipairs(pr.sessions) do
@@ -150,7 +154,19 @@ function P.world()
     local pid, ppid, comm = line:match("^%s*(%d+)%s+(%d+)%s+(.-)%s*$")
     if pid then
       parent[tonumber(pid)] = tonumber(ppid)
-      if comm:match("[^/]+$") == "claude" then claude[#claude + 1] = tonumber(pid) end
+      local name = comm:match("[^/]+$")
+      if name == "claude" or name == "node" then claude[#claude + 1] = tonumber(pid) end
+    end
+  end
+  -- A Claude that is just starting has no session record yet; its arguments name the conversation.
+  local resumes = {}
+  if #claude > 0 then
+    local r = A.exec({ "/bin/ps", "-ww", "-o", "pid=,args=", "-p", table.concat(claude, ",") })
+    for line in (r and r.stdout or ""):gmatch("[^\n]+") do
+      local pid, args = line:match("^%s*(%d+)%s+(.*)$")
+      if pid and args:find("claude", 1, true) then
+        resumes[tonumber(pid)] = (args .. " "):match("%s%-%-resume[ =](%S+)") or (args .. " "):match("%s%-r (%S+)")
+      end
     end
   end
   local by_pid, by_block, running = {}, {}, {}
@@ -166,11 +182,12 @@ function P.world()
   end
   for _, pid in ipairs(claude) do
     local d = A.claude_session(pid)
-    if d and d.sessionId then
+    local id = d and d.sessionId or resumes[pid]
+    if id then
       local p, depth, at = pid, 0, nil
       -- Claude may run in a child of the pane's program (see core's claude_child), or be suspended.
       while p and p > 1 and depth < 3 and not at do at, p, depth = by_pid[p], parent[p], depth + 1 end
-      running[d.sessionId] = at or running[d.sessionId] or "elsewhere"
+      running[id] = at or running[id] or "elsewhere"
     end
   end
   return { running = running, by_block = by_block }
@@ -203,7 +220,8 @@ end
 function P.choices(s)
   local out = {}
   if s.state == "pane" then
-    out[1] = { id = "pane", icon = "terminal", title = "Resume in its old pane", subtitle = tostring(s.at.session) .. " › " .. tostring(s.at.window) }
+    out[1] = { id = "pane", icon = "terminal", title = "Resume in its old pane",
+      subtitle = tostring(s.at.session) .. " › " .. tostring(s.at.window) .. " · types there and presses Enter; clear unfinished text first" }
   end
   out[#out + 1] = { id = "tab", icon = "plus", title = "Resume in a new tab", subtitle = s.folder }
   out[#out + 1] = { id = "keep", icon = "folder", title = "Leave it closed" }
@@ -216,9 +234,15 @@ function P.focus(at)
   if not r then error("session.focus_block: " .. tostring(err), 0) end
 end
 
-function P.not_found(ref)
+-- Where to look when the session is not found or not in the list (pr_not_found_hint), or nil.
+function P.hint()
   local hint = A.config.pr_not_found_hint
-  return ("No Claude session on this Mac mentions PR %s#%d."):format(ref.repo or "", ref.number) .. (type(hint) == "string" and " " .. hint or "")
+  return type(hint) == "string" and hint:match("%S") and hint or nil
+end
+
+function P.not_found(ref)
+  local hint = P.hint()
+  return ("No Claude session on this Mac mentions PR %s#%d."):format(ref.repo or "", ref.number) .. (hint and " " .. hint or "")
 end
 
 function P.resume_command(s) return A.join({ "claude", "--resume", s.id }) end
