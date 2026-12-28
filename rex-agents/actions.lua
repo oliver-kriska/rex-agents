@@ -293,6 +293,12 @@ return function(opts)
       end
       local ref, bad = P.parse(text)
       if not ref then return say(bad) end
+      local function in_terminal(...)
+        local argv = { "pr", text, "--in", ctx.session_id, "--linger", ... }
+        if ctx.client_id then argv[#argv + 1] = "--client"; argv[#argv + 1] = ctx.client_id end
+        floating(ctx, "pr", argv)
+      end
+      local function fallback() return in_terminal() end -- it asks the same questions
       local prs = P.find(ref, 15) -- actions may run for 30 seconds
       if #prs == 0 then return say(P.not_found(ref)) end
       local pr = prs[1]
@@ -301,40 +307,34 @@ return function(opts)
         for i, x in ipairs(prs) do
           items[i] = { id = tostring(i), icon = "folder", title = x.repo .. " #" .. ("%d"):format(x.number), detail = P.when(x.last) }
         end
-        local id, answer = prompt("pick", { title = "Which repository?", items = items }, terminal)
-        if not id then return answer end
+        local id = prompt("pick", { title = "Which repository?", items = items }, fallback)
+        if not id then return end
         pr = prs[tonumber(id)]
       end
       local s, why = P.creator(pr, P.created_at(pr))
       if not s then
-        local items, by = {}, {}
+        local items, by, world = {}, {}, P.world()
         for _, x in ipairs(pr.sessions) do
-          P.describe(x)
+          P.place(P.describe(x), world)
           by[x.id] = x
-          items[#items + 1] = { id = x.id, icon = "terminal", title = x.name, subtitle = x.folder, detail = P.when(x.used) }
+          items[#items + 1] = { id = x.id, icon = "terminal", title = x.name, subtitle = x.note .. " · " .. x.folder, detail = P.when(x.used) }
         end
-        local id, answer = prompt("pick", { title = "Not sure: " .. why .. ". Choose one:", items = items, confirm = "Go" }, terminal)
-        if not id then return answer end
+        local id = prompt("pick", { title = "Not sure: " .. why .. ". Choose one:", items = items, confirm = "Go" }, fallback)
+        if not id then return end
         s = by[id]
       end
-      P.describe(s)
-      local at = P.locate(s.id)
-      if at == "elsewhere" then return say(s.name .. " is running, but not in a tab of this Rex server.") end
-      if at then
-        P.focus(at)
-        rex.client.queue("session.select", { session_id = at.session_id, window_id = at.window_id })
+      P.place(P.describe(s), P.world()) -- again: the list can stay open for a while
+      if s.state == "elsewhere" then return say(s.name .. " is running, but not in a tab of this Rex server.") end
+      if s.state == "open" then
+        P.focus(s.at)
+        rex.client.queue("session.select", { session_id = s.at.session_id, window_id = s.at.window_id })
         return
       end
       local ok, reason = P.can_resume(s)
-      if not ok then return say(s.name .. " is closed. " .. reason) end
-      local choice, answer = prompt("pick", { title = s.name .. " is closed. Reopen it?", items = {
-        { id = "keep", title = "Leave it closed", icon = "folder" },
-        { id = "reopen", title = "Reopen in a new tab", icon = "terminal", subtitle = s.folder .. " · last used " .. P.when(s.used) },
-      } }, terminal)
-      if choice ~= "reopen" then return answer end
-      local argv = { "pr", text, "--session", s.id, "--reopen", "--in", ctx.session_id, "--linger" }
-      if ctx.client_id then argv[#argv + 1] = "--client"; argv[#argv + 1] = ctx.client_id end
-      floating(ctx, "pr", argv)
+      if not ok then return say(s.name .. " is not running. " .. reason) end
+      local choice = prompt("pick", { title = s.name .. ": " .. s.note, items = P.choices(s) },
+        function() return in_terminal("--session", s.id) end)
+      if choice == "pane" or choice == "tab" then in_terminal("--session", s.id, choice == "pane" and "--old-pane" or "--reopen") end
     end,
   }
   rex.action{

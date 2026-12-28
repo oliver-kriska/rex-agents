@@ -141,9 +141,8 @@ end
 
 function P.when(t) return os.date("%Y-%m-%d %H:%M", math.floor(t)) end
 
--- Where a session runs now: { session_id, window_id, block_id, session, window }, or "elsewhere"
--- (running, but in no tab of this server), or nil when it is not running.
-function P.locate(id)
+-- What runs where, read once for a whole list of sessions.
+function P.world()
   local ps = A.exec({ "/bin/ps", "-axo", "pid=,ppid=,comm=" })
   if not ps or not ps.ok then error("could not list processes", 0) end
   local parent, claude = {}, {}
@@ -154,28 +153,61 @@ function P.locate(id)
       if comm:match("[^/]+$") == "claude" then claude[#claude + 1] = tonumber(pid) end
     end
   end
-  local mine, found = {}, false
-  for _, pid in ipairs(claude) do
-    local d = A.claude_session(pid)
-    if d and d.sessionId == id then
-      found = true
-      local p, depth = pid, 0
-      -- Claude may run in a child of the pane's program (see core's claude_child).
-      while p and p > 1 and depth < 3 do mine[p] = true; p = parent[p]; depth = depth + 1 end
-    end
-  end
-  if not found then return nil end
+  local by_pid, by_block, running = {}, {}, {}
   for _, x in ipairs(A.sessions()) do
     local v = A.view(x.session_id) or { windows = {} }
     for _, w in ipairs(v.windows) do
       for _, leaf in ipairs(A.leaves(w.layout)) do
-        if leaf.pid and mine[tonumber(leaf.pid)] then
-          return { session_id = v.session_id, window_id = w.window_id, block_id = leaf.block_id, session = v.label, window = w.label }
-        end
+        local at = { session_id = v.session_id, window_id = w.window_id, block_id = leaf.block_id, session = v.label, window = w.label }
+        by_block[leaf.block_id] = at
+        if leaf.pid then by_pid[tonumber(leaf.pid)] = at end
       end
     end
   end
-  return "elsewhere"
+  for _, pid in ipairs(claude) do
+    local d = A.claude_session(pid)
+    if d and d.sessionId then
+      local p, depth, at = pid, 0, nil
+      -- Claude may run in a child of the pane's program (see core's claude_child), or be suspended.
+      while p and p > 1 and depth < 3 and not at do at, p, depth = by_pid[p], parent[p], depth + 1 end
+      running[d.sessionId] = at or running[d.sessionId] or "elsewhere"
+    end
+  end
+  return { running = running, by_block = by_block }
+end
+
+-- Sets s.state, s.at and s.note:
+--   open       it runs in the pane s.at
+--   elsewhere  it runs, but in no tab of this Rex server
+--   pane       it does not run; its old pane s.at is an empty shell
+--   closed     it does not run and its old pane cannot be used (s.note says why)
+function P.place(s, world)
+  local at = world.running[s.id]
+  if at == "elsewhere" then s.state, s.note = "elsewhere", "running outside this Rex server"
+  elseif at then s.state, s.at, s.note = "open", at, "open in " .. tostring(at.session) .. " › " .. tostring(at.window)
+  else
+    local _, bid = A.saved_claude(s.id)
+    local old = bid and world.by_block[bid]
+    local pane = old and A.pane_state(old.session_id, bid)
+    if pane == "idle" then
+      s.state, s.at, s.note = "pane", old, "not running; its pane in " .. tostring(old.session) .. " › " .. tostring(old.window) .. " is empty"
+    else
+      s.state, s.at = "closed", nil
+      s.note = not bid and "not running" or not old and "not running; its pane was closed" or "not running; its pane is used by something else"
+    end
+  end
+  return s
+end
+
+-- What can be done with a session that is not running.
+function P.choices(s)
+  local out = {}
+  if s.state == "pane" then
+    out[1] = { id = "pane", icon = "terminal", title = "Resume in its old pane", subtitle = tostring(s.at.session) .. " › " .. tostring(s.at.window) }
+  end
+  out[#out + 1] = { id = "tab", icon = "plus", title = "Resume in a new tab", subtitle = s.folder }
+  out[#out + 1] = { id = "keep", icon = "folder", title = "Leave it closed" }
+  return out
 end
 
 -- Make the pane active in its session. The app still has to show that session (session.select).

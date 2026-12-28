@@ -202,7 +202,7 @@ require("rex-agents.actions"){ keys = { revive = "cmd+shift+r", open = false } }
 | `park SESSION_ID [NAME] [--replace]` | Save, then ask to close. `--replace` only approves the overwrite. |
 | `closed [--json]` | Agents whose tab was closed, with saved conversations, by session and tab. |
 | `reopen [KEY\|--pick]` | Reopen one closed tab's agents as a new tab. |
-| `pr NUMBER\|LINK [--session ID] [--reopen] [--client CLIENT_ID]` | Go to the Claude session that made a GitHub PR; see below. |
+| `pr NUMBER\|LINK [--session ID] [--reopen\|--old-pane] [--client CLIENT_ID]` | Go to the Claude session that made a GitHub PR; see below. |
 | `move-tab SESSION_ID WINDOW_ID NAME` | Move a tab, programs still running, to session NAME (made if needed). Rex 1.0+. |
 | `agy-hook [install\|uninstall\|status]` | The optional agy hook for Rex native resume; see `agy_native_resume`. |
 | `tab-to-session SESSION_ID WINDOW_ID NAME` | Copy a tab and stage commands; leave the original open. |
@@ -217,7 +217,8 @@ Give **Agents: Go to PR Session** or `rex-agents pr` a number (`123`, `#123`) or
 
 - Claude Code also records PRs that a session only looked at. The maker is the one session that first mentions the PR within a minute of its creation, which `gh` looks up. Without exactly one such session, you get the list and choose.
 - A number used in several repositories asks which one; a link is exact.
-- A closed session is shown with its folder, name and last use. It opens in a new tab only when you confirm (`--reopen` in a terminal).
+- The list says where each session is. One that runs in a pane is shown at once. For one that does not run, you choose: resume it in a new tab, or in its old pane if that pane is still there and is an empty shell. A pane that runs something else is never typed into.
+- Without a terminal to ask in (a script or an agent), `pr` prints the list instead. Use `--session ID`, then `--reopen` for a new tab or `--old-pane`.
 - From a terminal, the Rex app switches only when exactly one is connected, or when you name it with `--client`. Otherwise the tab is selected and you open the session yourself.
 - Claude Code only. It needs a signed-in `gh`, and [ripgrep](https://github.com/BurntSushi/ripgrep) to be fast with many saved sessions.
 

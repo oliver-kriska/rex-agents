@@ -1226,8 +1226,8 @@ fi
 tabs() { rx window ls -s "$MSID" --json | jq '.windows | length'; }
 n=$(tabs)
 "$RA" pr 8 >"$T/pr.txt" || { cat "$T/pr.txt"; fail "pr on a closed session"; }
-grep -q "session is closed" "$T/pr.txt" || { cat "$T/pr.txt"; fail "closed: says so"; }
-grep -q "my work .*dir with space; last used 20" "$T/pr.txt" || { cat "$T/pr.txt"; fail "closed: name, folder, last use"; }
+grep -q "session is not running" "$T/pr.txt" || { cat "$T/pr.txt"; fail "closed: says so"; }
+grep -q "my work .*(not running; .*dir with space; last used 20" "$T/pr.txt" || { cat "$T/pr.txt"; fail "closed: name, folder, last use"; }
 [ "$(tabs)" = "$n" ] || fail "a closed session is not opened without --reopen"
 "$RA" pr 8 --reopen --in "$MSID" >"$T/pr.txt" || { cat "$T/pr.txt"; fail "pr --reopen"; }
 [ "$(tabs)" = $((n + 1)) ] || fail "pr --reopen opens one tab"
@@ -1240,6 +1240,57 @@ printf '{"type":"user","cwd":"%s","sessionId":"gone"}\n' "$T/w/no-such-folder" >
 pr_record gone 11 o/r 10:20:31.000
 refused "folder no longer exists" 11 --reopen
 ok "pr: number and link go to the maker's tab; unsure, unknown and ambiguous PRs change nothing; closed sessions reopen only when asked, once"
+
+# In a terminal it asks (real fzf), and says where each session is.
+ASK=$(rx new PrAsk --json | jq -r .session_id)
+ask() { # ask LABEL ARGS...: run pr in a terminal of another session
+  l=$1; shift
+  PICKER=$(rx run -s "$ASK" --label "$l" --keep-open --json -- "$RA" pr "$@" | jq -r '.block_ids[0]')
+  wait_for "$ASK" "$l" 'pr>'
+}
+closed_pid() { pgrep -f "^claude --resume $PR_CLOSED"; }
+quit_closed() {
+  "$RA" save >/dev/null
+  kill -TERM "$(closed_pid)"
+  i=0; while closed_pid >/dev/null; do i=$((i + 1)); [ $i -lt 50 ] || fail "fake claude did not stop"; sleep 0.1; done
+}
+back() { # back REASON: the conversation runs again
+  i=0; until closed_pid >/dev/null; do i=$((i + 1)); [ $i -lt 50 ] || fail "$1"; sleep 0.2; done
+}
+other_tab
+ask list 9
+wait_for "$ASK" list 'open in Prs › go'
+rx send-key -s "$ASK" -b "$PICKER" enter
+i=0; until [ "$(active_window)" = "$MWIN" ]; do i=$((i + 1)); [ $i -lt 50 ] || { pane "$ASK" list; fail "choosing a running session goes to it"; }; sleep 0.1; done
+quit_closed
+PBID=$(rx window ls -s "$MSID" --json >/dev/null; rx api call -s "$MSID" session.view | jq -r --arg w "$PWIN" '[.windows[] | select(.window_id == $w) | .. | objects | .block_id? // empty][0]')
+"$RA" pr 8 >"$T/pr.txt"
+grep -q "its pane in Prs › .* is empty" "$T/pr.txt" || { cat "$T/pr.txt"; fail "pr says where the old pane is"; }
+grep -q -- "--old-pane" "$T/pr.txt" || { cat "$T/pr.txt"; fail "pr says the old pane is free"; }
+ask esc 8
+rx send-key -s "$ASK" -b "$PICKER" esc
+sleep 1
+! closed_pid >/dev/null || fail "esc resumed the conversation"
+ask old 8
+wait_for "$ASK" old 'Resume in its old pane'
+rx send-key -s "$ASK" -b "$PICKER" enter
+back "old pane: conversation resumed"
+[ "$(tabs)" = $((n + 1)) ] || fail "old pane: no new tab"
+rx capture -s "$MSID" -b "$PBID" --trim --unwrap | grep -c "argv: .*$PR_CLOSED" | grep -qx 2 || fail "old pane: resumed in the same pane"
+quit_closed
+rx send -s "$MSID" -b "$PBID" 'sleep 600'
+rx send-key -s "$MSID" -b "$PBID" enter
+i=0; until rx block call -s "$MSID" -b "$PBID" process | jq -e '.foreground.name == "sleep"' >/dev/null; do i=$((i + 1)); [ $i -lt 50 ] || fail "sleep did not start"; sleep 0.1; done
+refused "pane is used by something else" 8 --old-pane
+ask busy 8
+wait_for "$ASK" busy 'Resume in a new tab'
+! pane "$ASK" busy | grep -q 'old pane' || fail "a busy pane is not offered"
+rx send-key -s "$ASK" -b "$PICKER" enter
+back "busy pane: resumed in a new tab"
+[ "$(tabs)" = $((n + 2)) ] || fail "busy pane: opens a new tab"
+rx block call -s "$MSID" -b "$PBID" process | jq -e '.foreground.name == "sleep"' >/dev/null || fail "busy pane: left alone"
+ok "pr asks in a terminal: running, old pane free, old pane busy, cancel"
+
 
 # ---- upgrade from a server without native resume (REX_UPGRADE_BIN=preview.25 or newer, with a
 # legacy REX_BIN): the old server recorded nothing for Claude, so Revive brings it back on the new

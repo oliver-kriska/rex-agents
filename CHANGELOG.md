@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- New: **Agents: Go to PR Session** and `rex-agents pr NUMBER|LINK` show the Claude Code session that made a GitHub pull request. If it is not clear which session that was, you choose from a list; a closed session reopens only when you confirm.
+- New: **Agents: Go to PR Session** and `rex-agents pr NUMBER|LINK` show the Claude Code session that made a GitHub pull request. If it is not clear which session that was, you choose from a list. A session that is not running resumes only when you say so, in its old pane if that is free or in a new tab.
 
 ## v0.4.2 (2026-12-22)
 

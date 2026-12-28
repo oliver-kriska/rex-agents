@@ -22,7 +22,10 @@ REX_AGENTS_SERVER=${REX_AGENTS_SERVER:-$REX_SERVER}
 REX_AGENTS_ARGV=$(printf '%s\037' "$@")
 # REX_AGENTS_REX: the rex the Lua side runs for `rex do -s` (services), the same binary as here.
 REX_AGENTS_REX=$rex
-export REX_AGENTS_ARGV REX_AGENTS_SERVER REX_AGENTS_REX
+# Commands that can ask (pr) only do so when someone can answer.
+REX_AGENTS_TTY=
+if [ -t 0 ] && [ -t 1 ]; then REX_AGENTS_TTY=1; fi
+export REX_AGENTS_TTY REX_AGENTS_ARGV REX_AGENTS_SERVER REX_AGENTS_REX
 if [ -n "$REX_AGENTS_SERVER" ]; then
   exec "$rex" --autostart=false -S "$REX_AGENTS_SERVER" 'do' "$dir/cli.lua"
 fi

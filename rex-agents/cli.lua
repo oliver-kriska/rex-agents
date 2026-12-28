@@ -13,9 +13,10 @@
 --   rex-agents template-list
 --   rex-agents closed [--json]         agents whose tab was closed, with their conversations, by session and tab
 --   rex-agents reopen [KEY|--pick]    reopen one of those as a new tab (its session, or a new one with its name)
---   rex-agents pr NUMBER|LINK [--session ID] [--reopen] [--client CLIENT_ID]
---                                     go to the Claude session that made a GitHub PR; --session picks another
---                                     listed one, --reopen opens a closed one in a new tab
+--   rex-agents pr NUMBER|LINK [--session ID] [--reopen|--old-pane] [--client CLIENT_ID]
+--                                     go to the Claude session that made a GitHub PR; asks when it is not
+--                                     sure or the session is not running. Without a terminal, --session picks
+--                                     a listed one, --reopen resumes in a new tab, --old-pane in its old pane
 --   rex-agents move-tab SESSION_ID WINDOW_ID NAME
 --                                     move a tab, programs still running, to session NAME (Rex 1.0)
 --   rex-agents agy-hook [install|uninstall|status]
@@ -45,7 +46,7 @@ rex-agents: remember what runs in each Rex pane and bring it back.
   rex-agents template-list
   rex-agents closed [--json]
   rex-agents reopen [KEY|--pick]
-  rex-agents pr NUMBER|LINK [--session ID] [--reopen] [--client CLIENT_ID]
+  rex-agents pr NUMBER|LINK [--session ID] [--reopen|--old-pane] [--client CLIENT_ID]
   rex-agents move-tab SESSION_ID WINDOW_ID NAME
   rex-agents tab-to-session SESSION_ID WINDOW_ID NAME
   rex-agents start-pending NAME
@@ -454,56 +455,95 @@ local function cmd_pr(a)
       i = i + 1
       if not a[i] or a[i]:match("^%-%-") then error(x .. " needs an ID", 0) end
       opt[x] = a[i]
-    elseif x == "--reopen" or x == "--linger" then opt[x] = true
+    elseif x == "--reopen" or x == "--old-pane" or x == "--linger" then opt[x] = true
     elseif x:match("^%-%-") or text then error("unknown pr argument: " .. x, 0)
     else text = x end
     i = i + 1
   end
-  if not text then error("usage: rex-agents pr NUMBER|LINK [--session ID] [--reopen] [--client CLIENT_ID]", 0) end
+  if not text then error("usage: rex-agents pr NUMBER|LINK [--session ID] [--reopen|--old-pane] [--client CLIENT_ID]", 0) end
   local ref, bad = P.parse(text)
   if not ref then error(bad, 0) end
   local prs = P.find(ref)
   if #prs == 0 then error(P.not_found(ref), 0) end
-  local function row(s)
-    P.describe(s)
-    print(("  %s  %s  (%s; last used %s)"):format(s.id, s.name, s.folder, P.when(s.used)))
+  -- bin/rex-agents says whether someone can answer. Returns the chosen id, nil when cancelled.
+  local fzf_found = os.getenv("REX_AGENTS_TTY") == "1" and A.exec({ "sh", "-c", "command -v fzf" })
+  local can_ask = fzf_found and fzf_found.ok
+  local function ask(title, items)
+    local rows = {}
+    for _, x in ipairs(items) do
+      rows[#rows + 1] = x.id .. "\t" .. ((x.title .. (x.subtitle and "  (" .. x.subtitle .. ")" or "")):gsub("[\t\n]", " "))
+    end
+    local sel = fzf(rows, { "--reverse", "--prompt=pr> ", "--with-nth=2..", "--delimiter=\t", "--header=" .. title .. " · esc: cancel" })
+    return sel and sel[1] and sel[1]:match("^([^\t]*)")
   end
-  local s
+  local function row(s) print(("  %s  %s  (%s; %s; last used %s)"):format(s.id, s.name, s.note, s.folder, P.when(s.used))) end
+
+  local world, s
   if opt["--session"] then
     for _, pr in ipairs(prs) do for _, x in ipairs(pr.sessions) do if x.id == opt["--session"] then s = x end end end
     if not s then error("session " .. opt["--session"] .. " does not mention this PR", 0) end
-  elseif #prs > 1 then
-    print(("PR #%d exists in several repositories. Use its link:"):format(ref.number))
-    for _, pr in ipairs(prs) do print("  " .. pr.url .. "  (last mentioned " .. P.when(pr.last) .. ")") end
-    error("not sure which PR", 0)
   else
+    local pr = prs[1]
+    if #prs > 1 then
+      if not can_ask then
+        print(("PR #%d exists in several repositories. Use its link:"):format(ref.number))
+        for _, x in ipairs(prs) do print("  " .. x.url .. "  (last mentioned " .. P.when(x.last) .. ")") end
+        error("not sure which PR", 0)
+      end
+      local items = {}
+      for k, x in ipairs(prs) do items[k] = { id = tostring(k), title = x.repo, subtitle = "last mentioned " .. P.when(x.last) } end
+      local n = ask("Which repository?", items)
+      if not n then return end
+      pr = prs[tonumber(n)]
+    end
     local why
-    s, why = P.creator(prs[1], P.created_at(prs[1]))
+    s, why = P.creator(pr, P.created_at(pr))
     if not s then
-      print(("Not sure which session made %s#%d: %s. Sessions that mention it:"):format(prs[1].repo, ref.number, why))
-      for _, x in ipairs(prs[1].sessions) do row(x) end
-      error("choose one with --session ID", 0)
+      world = P.world()
+      for _, x in ipairs(pr.sessions) do P.place(P.describe(x), world) end
+      print(("Not sure which session made %s#%d: %s."):format(pr.repo, ref.number, why))
+      if not can_ask then
+        print("Sessions that mention it:")
+        for _, x in ipairs(pr.sessions) do row(x) end
+        error("choose one with --session ID", 0)
+      end
+      local items, by = {}, {}
+      for k, x in ipairs(pr.sessions) do
+        by[x.id] = x
+        items[k] = { id = x.id, title = x.name, subtitle = x.note .. "; " .. x.folder .. "; last used " .. P.when(x.used) }
+      end
+      local id = ask("Sessions that mention it", items)
+      if not id then return end
+      s = by[id]
     end
   end
-  P.describe(s)
-  local at = P.locate(s.id)
-  if at == "elsewhere" then
+  -- Look again: a list can stay open for a while.
+  P.place(P.describe(s), P.world())
+  if s.state == "elsewhere" then
     row(s)
     error("That session is running, but not in a tab of this Rex server.", 0)
   end
-  if not at then
-    print("That session is closed:")
-    row(s)
+  local at = s.at
+  if s.state ~= "open" then
     local ok, why = P.can_resume(s)
-    if not ok then error(why, 0) end
-    if not opt["--reopen"] then
-      print("Add --reopen to continue it in a new tab, or run it yourself: cd " .. A.join({ s.cwd }) .. " && " .. P.resume_command(s))
-      return
+    local how = opt["--old-pane"] and "pane" or opt["--reopen"] and "tab" or nil
+    if not ok or not how then
+      print("That session is not running:")
+      row(s)
+      if not ok then error(why, 0) end
+      if not can_ask then
+        print("Add --reopen to resume it in a new tab" .. (s.state == "pane" and ", --old-pane to resume it in its old pane" or "")
+          .. ", or run it yourself: cd " .. A.join({ s.cwd }) .. " && " .. P.resume_command(s))
+        return
+      end
+      how = ask(s.name .. ": " .. s.note, P.choices(s))
+      if how ~= "pane" and how ~= "tab" then return end
     end
-    at = A.reopen_claude(s.id, s.cwd, s.name, opt["--in"] or own_session())
+    if how == "pane" and s.state ~= "pane" then error("Its old pane cannot be used: " .. s.note, 0) end
+    at = A.resume_claude(s.id, s.cwd, s.name, how == "pane" and s.at or nil, opt["--in"] or own_session())
     for _, m in ipairs(at.messages) do print(m) end
-    if not at.started then error("The conversation could not be started; its tab is open in " .. tostring(at.session), 0) end
-    print("reopened in " .. tostring(at.session))
+    if not at.started then error("The conversation could not be started in " .. tostring(at.session), 0) end
+    print("resumed in " .. tostring(at.session))
   end
   P.focus(at)
   local shown, note = show_in_app(at, opt["--client"])

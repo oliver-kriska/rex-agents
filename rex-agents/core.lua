@@ -2927,30 +2927,47 @@ function M.reopen_closed(key)
     new_session = target == nil, messages = messages }
 end
 
--- One saved Claude conversation in a new tab. Its last saved command keeps its options; the caller
--- has checked that the conversation is not running. sid: used when its own session is gone.
-function M.reopen_claude(id, cwd, label, sid)
-  local saved
-  for _, e in pairs(M.load_snap().panes) do
-    if e.kind == "claude" and conversation(e.revive) == "claude:" .. id and (not saved or (e.seen or 0) > (saved.seen or 0)) then saved = e end
+-- The last saved pane of a Claude conversation: its entry and block ID, or nil.
+function M.saved_claude(id)
+  local saved, block
+  for bid, e in pairs(M.load_snap().panes) do
+    if e.kind == "claude" and conversation(e.revive) == "claude:" .. id
+      and (not saved or (e.seen or 0) > (saved.seen or 0)) then saved, block = e, bid end
   end
-  local target, given
-  for _, s in ipairs(M.sessions()) do
-    if saved and s.session_id == saved.session_id then target = s end
-    if s.session_id == sid then given = s end
+  return saved, block
+end
+
+-- Continue one Claude conversation in the idle pane AT, or without AT in a new tab. Its last saved
+-- command keeps its options. The caller has checked that the conversation is not running.
+-- sid: where the new tab goes when the conversation's own session is gone.
+function M.resume_claude(id, cwd, label, at, sid)
+  local saved = M.saved_claude(id)
+  local target = at
+  if not target then
+    local given
+    for _, s in ipairs(M.sessions()) do
+      if saved and s.session_id == saved.session_id then target = s end
+      if s.session_id == sid then given = s end
+    end
+    target = target or given
+    if not target then error("no Rex session to open the tab in; run this in a Rex pane", 0) end
   end
-  target = target or given
-  if not target then error("no Rex session to open the tab in; run this in a Rex pane", 0) end
   local cmd = M.join(saved and saved.revive or { "claude", "--resume", id })
   local launches = { {} }
+  -- The old pane keeps its hub name; a new tab gets a free one.
   local layout = rex_layout({ block = { label = saved and saved.label, cwd = cwd, cmd = cmd, resume = cmd,
-    hub_name = saved and saved.hub_name } }, false, hub_namer(target.label), launches[1])
-  local r, err = session_call("session.new_window", { session_id = target.session_id, window_label = label, layout = layout },
-    { target.session_id })
-  if not r then error("session.new_window: " .. tostring(err), 0) end
-  local messages = launch_all(target.session_id, { r.block_ids }, launches)
-  return { session_id = target.session_id, window_id = r.window_id, block_id = r.block_ids[1], session = target.label,
-    started = launches[1][1].started, messages = messages }
+    hub_name = saved and saved.hub_name } }, false, not at and hub_namer(target.label) or nil, launches[1])
+  if at then
+    launches[1][1].cmd = "cd " .. M.join({ cwd }) .. " && " .. launches[1][1].cmd
+  else
+    local r, err = session_call("session.new_window", { session_id = target.session_id, window_label = label, layout = layout },
+      { target.session_id })
+    if not r then error("session.new_window: " .. tostring(err), 0) end
+    at = { session_id = target.session_id, window_id = r.window_id, block_id = r.block_ids[1], session = target.label, window = label }
+  end
+  at.messages = launch_all(at.session_id, { { at.block_id } }, launches)
+  at.started = launches[1][1].started
+  return at
 end
 
 -- ---- move a tab ------------------------------------------------------------------------------
