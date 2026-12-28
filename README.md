@@ -176,6 +176,7 @@ Amp one-shot `-x` / `--execute` jobs and agy print mode (`-p` / `--print`) and s
 | None | Agents: Park Session (close, reopen later) | `park_session` |
 | None | Agents: Reopen Closed Agents | `reopen_closed` |
 | None | Agents: Move Tab to Session | `move_tab` |
+| None | Agents: Go to PR Session | `go_to_pr_session` |
 
 To rebind, first remove the two `rex-agents:begin` / `rex-agents:end` marker comments from the setup-added block in `~/.config/rex/init.lua`, keeping its require line. Then edit it, for example:
 
@@ -201,6 +202,7 @@ require("rex-agents.actions"){ keys = { revive = "cmd+shift+r", open = false } }
 | `park SESSION_ID [NAME] [--replace]` | Save, then ask to close. `--replace` only approves the overwrite. |
 | `closed [--json]` | Agents whose tab was closed, with saved conversations, by session and tab. |
 | `reopen [KEY\|--pick]` | Reopen one closed tab's agents as a new tab. |
+| `pr NUMBER\|LINK [--session ID] [--reopen] [--client CLIENT_ID]` | Go to the Claude session that made a GitHub PR; see below. |
 | `move-tab SESSION_ID WINDOW_ID NAME` | Move a tab, programs still running, to session NAME (made if needed). Rex 1.0+. |
 | `agy-hook [install\|uninstall\|status]` | The optional agy hook for Rex native resume; see `agy_native_resume`. |
 | `tab-to-session SESSION_ID WINDOW_ID NAME` | Copy a tab and stage commands; leave the original open. |
@@ -208,6 +210,16 @@ require("rex-agents.actions"){ keys = { revive = "cmd+shift+r", open = false } }
 | `--help` | CLI usage. |
 
 For **Rex** IDs, run `rex --autostart=false -S "$REX_SERVER" ls --json`, then `rex --autostart=false -S "$REX_SERVER" window ls -s SESSION_ID --json`. Read `.sessions[].session_id` and `.windows[].window_id`. A Rex “window” is a tab; these are not Claude conversation IDs or macOS window IDs.
+
+### Go to the session that made a PR
+
+Give **Agents: Go to PR Session** or `rex-agents pr` a number (`123`, `#123`) or a GitHub pull request link, with anything after the number. It shows the tab of the Claude Code session that made the PR.
+
+- Claude Code also records PRs that a session only looked at. The maker is the one session that first mentions the PR within a minute of its creation, which `gh` looks up. Without exactly one such session, you get the list and choose.
+- A number used in several repositories asks which one; a link is exact.
+- A closed session is shown with its folder, name and last use. It opens in a new tab only when you confirm (`--reopen` in a terminal).
+- From a terminal, the Rex app switches only when exactly one is connected, or when you name it with `--client`. Otherwise the tab is selected and you open the session yourself.
+- Claude Code only. It needs a signed-in `gh`, and [ripgrep](https://github.com/BurntSushi/ripgrep) to be fast with many saved sessions.
 
 ## Optional features
 
@@ -255,6 +267,7 @@ Config edits apply on the watcher's next save and the next palette action, witho
 | `hub_env` | `false` | With hub enabled, opt into the old `HUB_NAME=` launch prefix. Otherwise clients resolve names through `names.json`; nested agents do not inherit a generated environment name. |
 | `resume_prompt` | `nil` (off) | With hub enabled, send one initial prompt on eligible Claude conversation restores. Costs one turn per restored session; [temporary waiter workaround](docs/names-json.md#optional-resume-prompt). |
 | `notify` | `true` | Notifications after a restart and after 10 minutes without a save; `false` disables both. |
+| `pr_not_found_hint` | none | Text added when `pr` finds no session, such as where to look next. |
 | `keep_missing` | `604800` | Seconds to retain missing panes (one week). |
 | `agy` | `true` | Record and revive the Antigravity CLI (`agy`) like Amp. `false` ignores agy panes. |
 | `agy_native_resume` | `false` | Experimental. With `rex-agents agy-hook install`, add a Rex trust rule so Rex itself restores agy conversations after a server restart (Rex 1.0+); Revive then leaves those panes to Rex. Reload Rex config after changing it. |

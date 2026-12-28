@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New: **Agents: Go to PR Session** and `rex-agents pr NUMBER|LINK` show the Claude Code session that made a GitHub pull request. If it is not clear which session that was, you choose from a list; a closed session reopens only when you confirm.
+
 ## v0.4.2 (2026-12-22)
 
 **The watcher could stop saving without telling you.** If removing its own lock failed once, every later save was skipped until the watcher restarted, and Revive would have used old data. This affects v0.4.1 and earlier. After upgrading, run `rex-agents setup` from a Rex pane to restart the watcher with the new code.

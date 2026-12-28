@@ -1,0 +1,201 @@
+-- Find the Claude Code session that made a GitHub pull request, and its Rex pane.
+--
+-- Claude Code writes a "pr-link" record into a session's file when a PR comes up in it: also
+-- when the session only looked at the PR. The session that made it has its first record within
+-- seconds of the PR's creation, so that time (from gh) decides; anything else is "not sure".
+
+local A = require("rex-agents.core")
+local P = {}
+
+P.CLOSE_BEFORE, P.CLOSE_AFTER = 30, 60 -- seconds around the PR's creation
+
+local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+
+-- "123", "#123", or a GitHub PR link with anything after the number.
+function P.parse(text)
+  local s = trim(tostring(text or ""))
+  local n = s:match("^#?(%d+)$")
+  local repo
+  if not n then
+    local rest = s:gsub("^[Hh][Tt][Tt][Pp][Ss]?://", ""):gsub("^[Ww][Ww][Ww]%.", "")
+    local host, owner, name, num, tail = rest:match("^([%w%.]+)/([%w%-_%.]+)/([%w%-_%.]+)/pull/(%d+)(.*)$")
+    if host and host:lower() == "github.com" and (tail == "" or tail:match("^[/?#]")) then
+      repo, n = owner .. "/" .. name, num
+    end
+  end
+  n = n and #n <= 9 and tonumber(n)
+  if not n or n < 1 then return nil, "Not a PR number or GitHub PR link: " .. (s == "" and "(empty)" or s) end
+  return { number = n, repo = repo }
+end
+
+-- UTC "2026-01-31T10:20:30.123Z" as epoch seconds.
+function P.epoch(iso)
+  local y, m, d, hh, mm, ss = tostring(iso or ""):match("^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):([%d%.]+)Z$")
+  if not y then return nil end
+  y, m, d = tonumber(y), tonumber(m), tonumber(d)
+  if m <= 2 then y, m = y - 1, m + 12 end
+  local days = 365 * y + math.floor(y / 4) - math.floor(y / 100) + math.floor(y / 400)
+    + math.floor((153 * (m - 3) + 2) / 5) + d - 1 - 719468
+  return days * 86400 + tonumber(hh) * 3600 + tonumber(mm) * 60 + tonumber(ss)
+end
+
+-- "FILE:{record}" lines as PRs, newest first: { repo, number, url, last, sessions = { { id, file, first, last } } }
+function P.group(out, ref)
+  local prs, by = {}, {}
+  for line in out:gmatch("[^\n]+") do
+    local file, json = line:match("^(.-%.jsonl):({.*)$")
+    local ok, d = pcall(rex.json.decode, json or "")
+    local at = ok and type(d) == "table" and P.epoch(d.timestamp)
+    if at and d.type == "pr-link" and d.prNumber == ref.number and type(d.prRepository) == "string"
+      and type(d.sessionId) == "string" and (not ref.repo or d.prRepository:lower() == ref.repo:lower()) then
+      local k = d.prRepository:lower()
+      local pr = by[k]
+      if not pr then
+        pr = { repo = d.prRepository, number = ref.number, sessions = {}, last = at, ids = {},
+          url = "https://github.com/" .. d.prRepository .. "/pull/" .. ("%d"):format(ref.number) }
+        by[k] = pr
+        prs[#prs + 1] = pr
+      end
+      local s = pr.ids[d.sessionId]
+      if not s then
+        s = { id = d.sessionId, file = file, first = at, last = at }
+        pr.ids[d.sessionId] = s
+        pr.sessions[#pr.sessions + 1] = s
+      end
+      s.first, s.last, pr.last = math.min(s.first, at), math.max(s.last, at), math.max(pr.last, at)
+    end
+  end
+  for _, pr in ipairs(prs) do
+    pr.ids = nil
+    table.sort(pr.sessions, function(a, b) if a.first ~= b.first then return a.first < b.first end return a.id < b.id end)
+  end
+  table.sort(prs, function(a, b) if a.last ~= b.last then return a.last > b.last end return a.repo < b.repo end)
+  return prs
+end
+
+function P.find(ref, timeout)
+  local root = A.paths.claude_projects
+  local pattern = ('^\\{"type":"pr-link".*"prNumber":%d[,}]'):format(ref.number)
+  local rg = A.exec({ "sh", "-c", "command -v rg" })
+  local argv
+  if rg and rg.ok then
+    argv = { "rg", "--no-config", "-uu", "--no-messages", "--no-heading", "--color=never", "-N", "-H", "--max-depth", "2",
+      "-g", "*.jsonl", "-e", pattern, root }
+  else -- much slower
+    argv = { "find", root, "-mindepth", "2", "-maxdepth", "2", "-name", "*.jsonl", "-exec", "grep", "-HE", pattern, "{}", "+" }
+  end
+  local r, err = A.exec(argv, { timeout = timeout or 120 })
+  if not r or r.timed_out then
+    error("Searching the Claude sessions did not finish" .. (rg and rg.ok and "." or "; installing ripgrep (rg) makes it much faster.")
+      .. (err and " " .. tostring(err) or ""), 0)
+  end
+  if r.stdout == "" and not r.ok and r.code ~= 1 then error("Could not search " .. root .. " " .. trim(r.stderr or ""), 0) end
+  return P.group(r.stdout, ref)
+end
+
+function P.created_at(pr)
+  local r, err = A.exec({ os.getenv("REX_AGENTS_GH") or "gh", "pr", "view", ("%d"):format(pr.number), "-R", pr.repo, "--json", "createdAt" }, { timeout = 8 })
+  if not r or not r.ok then
+    local why = trim(tostring(r and r.stderr or err or "")):match("^[^\n]*")
+    return nil, "gh could not tell when the PR was created" .. (why ~= "" and " (" .. why .. ")" or "")
+  end
+  local ok, d = pcall(rex.json.decode, r.stdout)
+  local at = ok and type(d) == "table" and P.epoch(d.createdAt)
+  if not at then return nil, "gh could not tell when the PR was created" end
+  return at
+end
+
+-- The one session whose first record is close to the creation time; otherwise nil and why not.
+function P.creator(pr, created, why)
+  if not created then return nil, why end
+  local close = {}
+  for _, s in ipairs(pr.sessions) do
+    if s.first >= created - P.CLOSE_BEFORE and s.first <= created + P.CLOSE_AFTER then close[#close + 1] = s end
+  end
+  if #close == 1 then return close[1] end
+  return nil, #close == 0 and "no session mentions the PR from when it was created" or "several sessions mention the PR from when it was created"
+end
+
+-- Folder and name of a session, from its file. Claude resumes a session only from its first folder.
+function P.describe(s)
+  if s.name then return s end
+  local r = A.exec({ "head", "-n", "60", s.file })
+  for line in (r and r.stdout or ""):gmatch("[^\n]+") do
+    local ok, d = pcall(rex.json.decode, line)
+    if ok and type(d) == "table" and type(d.cwd) == "string" then s.cwd = d.cwd; break end
+  end
+  r = A.exec({ "grep", "-E", '^\\{"type":"(custom-title|ai-title)"', s.file })
+  local custom, ai
+  for line in (r and r.stdout or ""):gmatch("[^\n]+") do
+    local ok, d = pcall(rex.json.decode, line)
+    if ok and type(d) == "table" then custom, ai = d.customTitle or custom, d.aiTitle or ai end
+  end
+  r = A.exec({ "stat", "-f", "%m", s.file })
+  s.used = tonumber(r and r.stdout and r.stdout:match("%d+")) or s.last
+  s.name = custom or ai or s.id:sub(1, 8)
+  local home = os.getenv("HOME") or ""
+  s.folder = s.cwd or "unknown folder"
+  if home ~= "" and (s.folder .. "/"):sub(1, #home + 1) == home .. "/" then s.folder = "~" .. s.folder:sub(#home + 1) end
+  return s
+end
+
+function P.when(t) return os.date("%Y-%m-%d %H:%M", math.floor(t)) end
+
+-- Where a session runs now: { session_id, window_id, block_id, session, window }, or "elsewhere"
+-- (running, but in no tab of this server), or nil when it is not running.
+function P.locate(id)
+  local ps = A.exec({ "/bin/ps", "-axo", "pid=,ppid=,comm=" })
+  if not ps or not ps.ok then error("could not list processes", 0) end
+  local parent, claude = {}, {}
+  for line in ps.stdout:gmatch("[^\n]+") do
+    local pid, ppid, comm = line:match("^%s*(%d+)%s+(%d+)%s+(.-)%s*$")
+    if pid then
+      parent[tonumber(pid)] = tonumber(ppid)
+      if comm:match("[^/]+$") == "claude" then claude[#claude + 1] = tonumber(pid) end
+    end
+  end
+  local mine, found = {}, false
+  for _, pid in ipairs(claude) do
+    local d = A.claude_session(pid)
+    if d and d.sessionId == id then
+      found = true
+      local p, depth = pid, 0
+      -- Claude may run in a child of the pane's program (see core's claude_child).
+      while p and p > 1 and depth < 3 do mine[p] = true; p = parent[p]; depth = depth + 1 end
+    end
+  end
+  if not found then return nil end
+  for _, x in ipairs(A.sessions()) do
+    local v = A.view(x.session_id) or { windows = {} }
+    for _, w in ipairs(v.windows) do
+      for _, leaf in ipairs(A.leaves(w.layout)) do
+        if leaf.pid and mine[tonumber(leaf.pid)] then
+          return { session_id = v.session_id, window_id = w.window_id, block_id = leaf.block_id, session = v.label, window = w.label }
+        end
+      end
+    end
+  end
+  return "elsewhere"
+end
+
+-- Make the pane active in its session. The app still has to show that session (session.select).
+function P.focus(at)
+  local r, err = A.session_call("session.focus_block", { session_id = at.session_id, block_id = at.block_id }, { at.session_id })
+  if not r then error("session.focus_block: " .. tostring(err), 0) end
+end
+
+function P.not_found(ref)
+  local hint = A.config.pr_not_found_hint
+  return ("No Claude session on this Mac mentions PR %s#%d."):format(ref.repo or "", ref.number) .. (type(hint) == "string" and " " .. hint or "")
+end
+
+function P.resume_command(s) return A.join({ "claude", "--resume", s.id }) end
+
+function P.can_resume(s)
+  if not s.cwd then return nil, "Its folder is not recorded." end
+  local r = A.exec({ "test", "-d", s.cwd })
+  if not r or not r.ok then return nil, "Its folder no longer exists: " .. s.folder end
+  return true
+end
+
+return P

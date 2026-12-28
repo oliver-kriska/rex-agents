@@ -13,6 +13,9 @@
 --   rex-agents template-list
 --   rex-agents closed [--json]         agents whose tab was closed, with their conversations, by session and tab
 --   rex-agents reopen [KEY|--pick]    reopen one of those as a new tab (its session, or a new one with its name)
+--   rex-agents pr NUMBER|LINK [--session ID] [--reopen] [--client CLIENT_ID]
+--                                     go to the Claude session that made a GitHub PR; --session picks another
+--                                     listed one, --reopen opens a closed one in a new tab
 --   rex-agents move-tab SESSION_ID WINDOW_ID NAME
 --                                     move a tab, programs still running, to session NAME (Rex 1.0)
 --   rex-agents agy-hook [install|uninstall|status]
@@ -42,6 +45,7 @@ rex-agents: remember what runs in each Rex pane and bring it back.
   rex-agents template-list
   rex-agents closed [--json]
   rex-agents reopen [KEY|--pick]
+  rex-agents pr NUMBER|LINK [--session ID] [--reopen] [--client CLIENT_ID]
   rex-agents move-tab SESSION_ID WINDOW_ID NAME
   rex-agents tab-to-session SESSION_ID WINDOW_ID NAME
   rex-agents start-pending NAME
@@ -409,6 +413,104 @@ local function cmd_verify(a)
   print("ok")
 end
 
+-- The session holding the pane this command runs in.
+local function own_session()
+  local block = os.getenv("REX_BLOCK")
+  if not block or block == "" then return nil end
+  for _, s in ipairs(A.sessions()) do
+    local v = A.view(s.session_id)
+    for _, w in ipairs(v and v.windows or {}) do
+      for _, leaf in ipairs(A.leaves(w.layout)) do if leaf.block_id == block then return s.session_id end end
+    end
+  end
+end
+
+-- Show a session in the Rex app. Only one app is ever switched: the one named, or the only one.
+local function show_in_app(at, client)
+  if not client then
+    local r = rex.call("client.list", { kinds = { "app" } })
+    local open = {}
+    for _, x in ipairs(r and r.clients or {}) do
+      if x.connection_state ~= "lost" then open[#open + 1] = x.client_id end
+    end
+    if #open ~= 1 then
+      return false, (#open == 0 and "No Rex app is connected" or "Several Rex apps are connected") ..
+        "; open session " .. tostring(at.session) .. " yourself (its tab is already selected)."
+    end
+    client = open[1]
+  end
+  local r, err = rex.call("client.perform", { client_id = client, action = "session.select", session_id = at.session_id,
+    args = { session_id = at.session_id, window_id = at.window_id } })
+  if not r then return false, "The Rex app did not switch: " .. tostring(err) end
+  return true
+end
+
+local function cmd_pr(a)
+  local P = require("rex-agents.pr")
+  local opt, text, i = {}, nil, 2
+  while i <= #a do
+    local x = a[i]
+    if x == "--session" or x == "--client" or x == "--in" then
+      i = i + 1
+      if not a[i] or a[i]:match("^%-%-") then error(x .. " needs an ID", 0) end
+      opt[x] = a[i]
+    elseif x == "--reopen" or x == "--linger" then opt[x] = true
+    elseif x:match("^%-%-") or text then error("unknown pr argument: " .. x, 0)
+    else text = x end
+    i = i + 1
+  end
+  if not text then error("usage: rex-agents pr NUMBER|LINK [--session ID] [--reopen] [--client CLIENT_ID]", 0) end
+  local ref, bad = P.parse(text)
+  if not ref then error(bad, 0) end
+  local prs = P.find(ref)
+  if #prs == 0 then error(P.not_found(ref), 0) end
+  local function row(s)
+    P.describe(s)
+    print(("  %s  %s  (%s; last used %s)"):format(s.id, s.name, s.folder, P.when(s.used)))
+  end
+  local s
+  if opt["--session"] then
+    for _, pr in ipairs(prs) do for _, x in ipairs(pr.sessions) do if x.id == opt["--session"] then s = x end end end
+    if not s then error("session " .. opt["--session"] .. " does not mention this PR", 0) end
+  elseif #prs > 1 then
+    print(("PR #%d exists in several repositories. Use its link:"):format(ref.number))
+    for _, pr in ipairs(prs) do print("  " .. pr.url .. "  (last mentioned " .. P.when(pr.last) .. ")") end
+    error("not sure which PR", 0)
+  else
+    local why
+    s, why = P.creator(prs[1], P.created_at(prs[1]))
+    if not s then
+      print(("Not sure which session made %s#%d: %s. Sessions that mention it:"):format(prs[1].repo, ref.number, why))
+      for _, x in ipairs(prs[1].sessions) do row(x) end
+      error("choose one with --session ID", 0)
+    end
+  end
+  P.describe(s)
+  local at = P.locate(s.id)
+  if at == "elsewhere" then
+    row(s)
+    error("That session is running, but not in a tab of this Rex server.", 0)
+  end
+  if not at then
+    print("That session is closed:")
+    row(s)
+    local ok, why = P.can_resume(s)
+    if not ok then error(why, 0) end
+    if not opt["--reopen"] then
+      print("Add --reopen to continue it in a new tab, or run it yourself: cd " .. A.join({ s.cwd }) .. " && " .. P.resume_command(s))
+      return
+    end
+    at = A.reopen_claude(s.id, s.cwd, s.name, opt["--in"] or own_session())
+    for _, m in ipairs(at.messages) do print(m) end
+    if not at.started then error("The conversation could not be started; its tab is open in " .. tostring(at.session), 0) end
+    print("reopened in " .. tostring(at.session))
+  end
+  P.focus(at)
+  local shown, note = show_in_app(at, opt["--client"])
+  print(("%s: %s › %s"):format(s.name, tostring(at.session), tostring(at.window or s.name)))
+  if not shown then print(note) end
+end
+
 local a = args()
 local c = a[1]
 if not c or c == "-h" or c == "--help" or c == "help" then
@@ -427,6 +529,7 @@ local cmds = {
   ["move-tab"] = cmd_move_tab,
   closed = cmd_closed,
   reopen = cmd_reopen,
+  pr = cmd_pr,
   ["agy-hook"] = cmd_agy_hook,
   status = cmd_status,
   verify = cmd_verify,

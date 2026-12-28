@@ -1534,6 +1534,63 @@ check("notice: server not answering", A.restart_notice_due("inst-A", nil, nil), 
 check("notice text", A.restart_message(3), "3 panes can be brought back — press ⌘⇧B")
 check("notice text one", A.restart_message(1), "1 pane can be brought back — press ⌘⇧B")
 
+-- rex-agents pr: which PR is meant, and which session made it
+do
+  local P = require("rex-agents.pr")
+  for _, t in ipairs({ "123", "#123", " 123 " }) do check("pr number " .. t, P.parse(t), { number = 123 }) end
+  for _, t in ipairs({ "https://github.com/Some-Org/a.repo/pull/123", "github.com/Some-Org/a.repo/pull/123/files",
+    "  https://www.github.com/Some-Org/a.repo/pull/123/changes?x=1  ", "http://github.com/Some-Org/a.repo/pull/123#discussion_r9",
+    "https://github.com/Some-Org/a.repo/pull/123/commits/abc", "https://github.com/Some-Org/a.repo/pull/123?diff=split" }) do
+    check("pr link " .. t, P.parse(t), { number = 123, repo = "Some-Org/a.repo" })
+  end
+  for _, t in ipairs({ "", "abc", "0", "12 34", "#", "https://github.com/o/r/issues/123", "https://github.com/o/r/pull/12x",
+    "https://example.com/o/r/pull/123", "1234567890123" }) do
+    check("not a pr: " .. t, (P.parse(t)), nil)
+  end
+  check("epoch", P.epoch("2026-01-31T10:20:30Z"), 1769854830)
+  check("epoch leap day", P.epoch("2024-02-29T00:00:00.500Z"), 1709164800.5)
+  check("epoch rejects other text", P.epoch("yesterday"), nil)
+
+  local tmp = assert(A.exec({ "mktemp", "-d" })).stdout:gsub("%s+$", "")
+  local projects, exec = A.paths.claude_projects, A.exec
+  A.paths.claude_projects = tmp
+  local function put(dir, id, lines)
+    A.exec({ "mkdir", "-p", tmp .. "/" .. dir })
+    local f = assert(io.open(tmp .. "/" .. dir .. "/" .. id .. ".jsonl", "w"))
+    f:write('{"type":"user","cwd":"/w","sessionId":"', id, '"}\n')
+    for _, l in ipairs(lines) do
+      f:write(('{"type":"pr-link","sessionId":"%s","prNumber":%d,"prUrl":"u","prRepository":"%s","timestamp":"%s"}\n')
+        :format(id, l[1], l[2], l[3]))
+    end
+    f:close()
+  end
+  put("a", "maker", { { 7, "o/r", "2026-01-31T10:20:32.000Z" }, { 7, "o/r", "2026-01-31T12:00:00.000Z" }, { 77, "o/r", "2026-01-31T10:00:00.000Z" } })
+  put("b", "viewer", { { 7, "O/R", "2026-01-31T11:20:32.000Z" } })
+  put("b", "other", { { 7, "o/two", "2026-02-01T00:00:00.000Z" } })
+  put("b/viewer/subagents", "nested", { { 7, "o/r", "2026-01-31T10:20:31.000Z" } })
+  local made = P.epoch("2026-01-31T10:20:30Z")
+  for _, tool in ipairs({ "installed tools", "no ripgrep" }) do
+    A.exec = tool == "no ripgrep" and function(argv, o)
+      if argv[1] == "sh" then return { ok = false, code = 1, stdout = "", stderr = "" } end
+      return exec(argv, o)
+    end or exec
+    local prs = P.find({ number = 7 })
+    check(tool .. ": both repositories, newest first", { #prs, prs[1].repo }, { 2, "o/two" })
+    prs = P.find({ number = 7, repo = "O/r" })
+    check(tool .. ": a link means one repository", { #prs, #prs[1].sessions }, { 1, 2 })
+    check(tool .. ": the maker", (P.creator(prs[1], made)).id, "maker")
+    check(tool .. ": first record counts", prs[1].sessions[1].first, made + 2)
+    check(tool .. ": no such PR", #P.find({ number = 8 }), 0)
+  end
+  A.exec = exec
+  local pr = { sessions = { { id = "x", first = made + 5 }, { id = "y", first = made + 50 } } }
+  check("two close sessions: not sure", (P.creator(pr, made)), nil)
+  check("no close session: not sure", (P.creator(pr, made - 3600)), nil)
+  check("no creation time: not sure", { P.creator(pr, nil, "offline") }, { nil, "offline" })
+  A.paths.claude_projects = projects
+  A.exec({ "rm", "-rf", tmp })
+end
+
 -- re-encode real templates for a byte diff against the originals
 if rex.args.templates then
   local r = A.exec({ "ls", "-1", rex.args.templates })

@@ -93,7 +93,8 @@ EOF
 unset REX_SESSION REX_BLOCK REX_CLIENT HUB_NAME
 export ZDOTDIR="$T/zdot" PATH="$T/bin:$PATH" REX_SERVER="$URL" REX_AGENTS_SERVER="$URL" \
   REX_AGENTS_STATE="$T/agents" REX_AGENTS_TEMPLATES="$T/templates" REX_AGENTS_CLAUDE_SESSIONS="$T/claude" \
-  REX_AGENTS_CONFIG="$T/local.lua" FAKE_AMP_DIR="$T/amp" FAKE_AGY_DIR="$T/agy" REX_AGENTS_WATCH_LABEL=- FAKE_EVENTS="$T/events.txt"
+  REX_AGENTS_CONFIG="$T/local.lua" FAKE_AMP_DIR="$T/amp" FAKE_AGY_DIR="$T/agy" REX_AGENTS_WATCH_LABEL=- FAKE_EVENTS="$T/events.txt" \
+  REX_AGENTS_CLAUDE_PROJECTS="$T/projects" REX_AGENTS_GH="$T/bin/gh"
 RA="$ROOT/bin/rex-agents"
 
 start_server() {
@@ -1166,6 +1167,79 @@ wait_for Closer rc "argv: \[--model\] \[opus\] \[--resume\] \[$RC_ID\]"
 wait_for Closer rg "argv: \[--conversation\] \[$RG_ID\]"
 [ -z "$("$RA" closed --json | jq -r --arg k "$KEY" '.[] | select(.key == $k) | .key')" ] || fail "reopened agents leave the closed list"
 ok "closed + reopen: a closed tab's Claude and agy conversations come back in a new tab"
+
+# ---- Go to PR session: records written like Claude Code's, a fake gh for the creation time
+cat >"$T/bin/gh" <<'EOF'
+#!/bin/sh
+[ "$3" != 99 ] || { echo "offline" >&2; exit 1; }
+echo '{"createdAt":"2026-01-31T10:20:30Z"}'
+EOF
+chmod +x "$T/bin/gh"
+mkdir -p "$T/projects/p"
+pr_record() { # pr_record SESSION_ID NUMBER REPO TIME
+  [ -f "$T/projects/p/$1.jsonl" ] || printf '{"type":"user","cwd":"%s","sessionId":"%s"}\n' "$T/w/dir with space" "$1" >"$T/projects/p/$1.jsonl"
+  printf '{"type":"pr-link","sessionId":"%s","prNumber":%s,"prUrl":"x","prRepository":"%s","timestamp":"2026-01-31T%sZ"}\n' \
+    "$1" "$2" "$3" "$4" >>"$T/projects/p/$1.jsonl"
+}
+live_tab Prs
+PR_LIVE=$(pane Prs mv | sed -n 's/^session //p' | head -1)
+PR_CLOSED=11111111-2222-4333-8444-555555555555
+pr_record "$PR_LIVE" 7 o/r 10:20:32.100
+pr_record "$PR_CLOSED" 7 o/r 11:00:00.000    # only looked at it
+pr_record "$PR_CLOSED" 8 o/r 10:20:31.000
+pr_record "$PR_LIVE" 9 o/r 12:00:00.000      # nobody close to the creation
+pr_record "$PR_LIVE" 10 o/r 10:20:31.000
+pr_record "$PR_CLOSED" 10 o/two 10:20:31.000 # same number, other repository
+pr_record "$PR_LIVE" 99 o/r 10:20:31.000     # gh fails
+printf '{"type":"custom-title","customTitle":"my work","sessionId":"%s"}\n' "$PR_CLOSED" >>"$T/projects/p/$PR_CLOSED.jsonl"
+active_window() { rx api call -s "$MSID" session.view | jq -r .active_window_id; }
+other_tab() { rx focus -s "$MSID" "$(rx window ls -s "$MSID" --json | jq -r '.windows[0].window_id')" >/dev/null; }
+refused() { # refused REGEX ARGS...: the command fails, says REGEX and leaves the tab alone
+  re=$1; shift; before=$(active_window)
+  ! "$RA" pr "$@" >"$T/pr.txt" 2>&1 || { cat "$T/pr.txt"; fail "pr $*: should not go anywhere"; }
+  grep -Eq "$re" "$T/pr.txt" || { cat "$T/pr.txt"; fail "pr $*: says why"; }
+  [ "$(active_window)" = "$before" ] || fail "pr $*: tab changed"
+}
+for ref in 7 '#7' 'https://github.com/o/r/pull/7/files?x=1#discussion_r2'; do
+  other_tab
+  [ "$(active_window)" != "$MWIN" ] || fail "pr: test starts on the other tab"
+  "$RA" pr "$ref" >"$T/pr.txt" 2>&1 || { cat "$T/pr.txt"; fail "pr $ref"; }
+  [ "$(active_window)" = "$MWIN" ] || { cat "$T/pr.txt"; fail "pr $ref selects the session's tab"; }
+  grep -q "No Rex app is connected" "$T/pr.txt" || { cat "$T/pr.txt"; fail "pr says when no app was switched"; }
+done
+other_tab
+refused "Not sure which session.*no session mentions" 9
+grep -q "$PR_LIVE" "$T/pr.txt" || fail "pr 9 lists the session that mentions it"
+refused "Not sure which session.*offline" 99
+refused "github.com/o/two/pull/10 " 10
+refused "No Claude session on this Mac mentions PR #12" 12
+refused "Not a PR number" nonsense
+refused "does not mention this PR" 7 --session nope
+"$RA" pr 9 --session "$PR_LIVE" >/dev/null && [ "$(active_window)" = "$MWIN" ] || fail "pr --session goes to the chosen one"
+other_tab
+if rx api describe client.action >/dev/null 2>&1; then
+  rx api call client.action "{\"action\":\"go_to_pr_session\",\"session_id\":\"$MSID\",\"args\":{\"pr\":\"7\"}}" >"$T/pr.txt" 2>&1 || { cat "$T/pr.txt"; fail "go_to_pr_session"; }
+  [ "$(active_window)" = "$MWIN" ] || { cat "$T/pr.txt"; fail "go_to_pr_session selects the tab"; }
+  jq -e --arg s "$MSID" --arg w "$MWIN" '[.. | objects | select(.session_id? == $s and .window_id? == $w)] | length > 0' "$T/pr.txt" >/dev/null \
+    || { cat "$T/pr.txt"; fail "go_to_pr_session asks the calling app to switch"; }
+fi
+tabs() { rx window ls -s "$MSID" --json | jq '.windows | length'; }
+n=$(tabs)
+"$RA" pr 8 >"$T/pr.txt" || { cat "$T/pr.txt"; fail "pr on a closed session"; }
+grep -q "session is closed" "$T/pr.txt" || { cat "$T/pr.txt"; fail "closed: says so"; }
+grep -q "my work .*dir with space; last used 20" "$T/pr.txt" || { cat "$T/pr.txt"; fail "closed: name, folder, last use"; }
+[ "$(tabs)" = "$n" ] || fail "a closed session is not opened without --reopen"
+"$RA" pr 8 --reopen --in "$MSID" >"$T/pr.txt" || { cat "$T/pr.txt"; fail "pr --reopen"; }
+[ "$(tabs)" = $((n + 1)) ] || fail "pr --reopen opens one tab"
+PWIN=$(rx window ls -s "$MSID" --json | jq -r '.windows[-1] | .window_id')
+i=0; until pgrep -f "^claude --resume $PR_CLOSED" >/dev/null; do i=$((i + 1)); [ $i -lt 50 ] || { cat "$T/pr.txt"; fail "pr --reopen resumes the conversation"; }; sleep 0.2; done
+other_tab
+"$RA" pr 8 --reopen --in "$MSID" >"$T/pr.txt" || { cat "$T/pr.txt"; fail "pr after reopening"; }
+[ "$(tabs)" = $((n + 1)) ] && [ "$(active_window)" = "$PWIN" ] || { cat "$T/pr.txt"; fail "a running session is shown, not opened twice"; }
+printf '{"type":"user","cwd":"%s","sessionId":"gone"}\n' "$T/w/no-such-folder" >"$T/projects/p/gone.jsonl"
+pr_record gone 11 o/r 10:20:31.000
+refused "folder no longer exists" 11 --reopen
+ok "pr: number and link go to the maker's tab; unsure, unknown and ambiguous PRs change nothing; closed sessions reopen only when asked, once"
 
 # ---- upgrade from a server without native resume (REX_UPGRADE_BIN=preview.25 or newer, with a
 # legacy REX_BIN): the old server recorded nothing for Claude, so Revive brings it back on the new

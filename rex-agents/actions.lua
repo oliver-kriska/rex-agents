@@ -274,6 +274,70 @@ return function(opts)
     end,
   }
   rex.action{
+    name = "go_to_pr_session", title = "Agents: Go to PR Session", category = "Agents",
+    keywords = "github pull request pr claude session find jump",
+    description = "Shows the Claude session that made a GitHub pull request; asks first when it is not sure or the session is closed",
+    args = { pr = "string?" },
+    run = function(ctx, args)
+      A().reload_config()
+      local P = require("rex-agents.pr")
+      local function say(text) return notice(text, function() return { message = text } end) end
+      local function terminal() return { message = "Run in a terminal: rex-agents pr NUMBER" } end
+      local text = args and args.pr ~= "" and args.pr or nil
+      if not text then
+        local answer
+        text, answer = prompt("input", { title = "Go to the session that made a PR", placeholder = "Number or GitHub link",
+          confirm = "Go" }, terminal)
+        if text == nil then return answer end
+        if not text:match("%S") then return end
+      end
+      local ref, bad = P.parse(text)
+      if not ref then return say(bad) end
+      local prs = P.find(ref, 15) -- actions may run for 30 seconds
+      if #prs == 0 then return say(P.not_found(ref)) end
+      local pr = prs[1]
+      if #prs > 1 then
+        local items = {}
+        for i, x in ipairs(prs) do
+          items[i] = { id = tostring(i), icon = "folder", title = x.repo .. " #" .. ("%d"):format(x.number), detail = P.when(x.last) }
+        end
+        local id, answer = prompt("pick", { title = "Which repository?", items = items }, terminal)
+        if not id then return answer end
+        pr = prs[tonumber(id)]
+      end
+      local s, why = P.creator(pr, P.created_at(pr))
+      if not s then
+        local items, by = {}, {}
+        for _, x in ipairs(pr.sessions) do
+          P.describe(x)
+          by[x.id] = x
+          items[#items + 1] = { id = x.id, icon = "terminal", title = x.name, subtitle = x.folder, detail = P.when(x.used) }
+        end
+        local id, answer = prompt("pick", { title = "Not sure: " .. why .. ". Choose one:", items = items, confirm = "Go" }, terminal)
+        if not id then return answer end
+        s = by[id]
+      end
+      P.describe(s)
+      local at = P.locate(s.id)
+      if at == "elsewhere" then return say(s.name .. " is running, but not in a tab of this Rex server.") end
+      if at then
+        P.focus(at)
+        rex.client.queue("session.select", { session_id = at.session_id, window_id = at.window_id })
+        return
+      end
+      local ok, reason = P.can_resume(s)
+      if not ok then return say(s.name .. " is closed. " .. reason) end
+      local choice, answer = prompt("pick", { title = s.name .. " is closed. Reopen it?", items = {
+        { id = "keep", title = "Leave it closed", icon = "folder" },
+        { id = "reopen", title = "Reopen in a new tab", icon = "terminal", subtitle = s.folder .. " · last used " .. P.when(s.used) },
+      } }, terminal)
+      if choice ~= "reopen" then return answer end
+      local argv = { "pr", text, "--session", s.id, "--reopen", "--in", ctx.session_id, "--linger" }
+      if ctx.client_id then argv[#argv + 1] = "--client"; argv[#argv + 1] = ctx.client_id end
+      floating(ctx, "pr", argv)
+    end,
+  }
+  rex.action{
     name = "move_tab", title = "Agents: Move Tab to Session", category = "Agents",
     keywords = "move tab window session transfer split out",
     description = "Moves this tab, with its programs still running, to another session (created if needed)",
