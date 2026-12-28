@@ -2,7 +2,10 @@
 
 ## Unreleased
 
+## v0.5.0 (2026-12-28)
+
 - New: **Agents: Go to PR Session** and `rex-agents pr NUMBER|LINK` show the Claude Code session that made a GitHub pull request. If it is not clear which session that was, you choose from a list. A session that is not running resumes only when you say so, in its old pane if that is free or in a new tab.
+- It needs a signed-in `gh`, and [ripgrep](https://github.com/BurntSushi/ripgrep) to be fast with many saved sessions. Reload your Rex config after upgrading to get the palette action.
 
 ## v0.4.2 (2026-12-22)
 
