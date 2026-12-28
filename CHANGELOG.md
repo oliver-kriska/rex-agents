@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.1 (2026-12-28)
 
 - Fixed: `pr_not_found_hint` in `rex-agents.local.lua` had no effect.
 - That hint is now also shown when it is not clear which session made the PR.
