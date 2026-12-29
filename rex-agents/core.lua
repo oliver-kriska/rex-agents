@@ -1171,8 +1171,30 @@ function M.agy_flags(args)
   return M.dedupe_flags(out)
 end
 
+-- agy keeps its subagents' folders open too. Map each open conversation to the main one it belongs
+-- to, from agy's own index; an ID the index doesn't know, or can't be asked about, is left out.
+local function agy_main_conversations(dirs, ids)
+  local quoted = {}
+  for _, dir in ipairs(dirs) do quoted[#quoted + 1] = "'" .. ids[dir] .. "'" end -- ids match UUID
+  local r = M.exec({ "/usr/bin/sqlite3", "-init", "/dev/null", "-batch", "-noheader", "-list", "-separator", " ",
+    "-readonly", dirs[1]:match("^(.*)/brain/") .. "/conversation_summaries.db",
+    "WITH RECURSIVE up(open, id, depth) AS ("
+      .. "SELECT conversation_id, conversation_id, 0 FROM conversation_summaries WHERE conversation_id IN ("
+      .. table.concat(quoted, ",") .. ") "
+      .. "UNION ALL SELECT up.open, p.conversation_id, up.depth + 1 FROM up "
+      .. "JOIN conversation_summaries c ON c.conversation_id = up.id "
+      .. "JOIN conversation_summaries p ON p.conversation_id = c.parent_conversation_id WHERE up.depth < 16) "
+      .. "SELECT open, id FROM up ORDER BY depth" }, { timeout = 5 })
+  local main = {}
+  for line in ((r and r.ok and r.stdout) or ""):gmatch("[^\n]+") do
+    local open, id = line:match("^(" .. UUID .. ") (" .. UUID .. ")$")
+    if open then main[open] = id end -- the deepest row comes last
+  end
+  return main
+end
+
 -- The conversation a running agy has open: its brain/<id> folder (the newest if several are
--- open), else the one it was started with.
+-- open), else the one it was started with. A subagent's folder counts as its main conversation.
 function M.agy_conversation(pid, argv)
   local r = M.exec({ "lsof", "-p", tostring(pid), "-Fn" })
   local dirs, ids = {}, {}
@@ -1186,8 +1208,14 @@ function M.agy_conversation(pid, argv)
       end
     end
   end
-  if #dirs == 1 then return ids[dirs[1]] end
-  if #dirs > 1 then
+  if #dirs > 0 then
+    local main, first, same = agy_main_conversations(dirs, ids), nil, true
+    for _, dir in ipairs(dirs) do
+      ids[dir] = main[ids[dir]] or ids[dir]
+      first = first or ids[dir]
+      same = same and ids[dir] == first
+    end
+    if same then return first end
     local st = M.exec(concat({ "stat", "-f", "%m %N" }, dirs))
     local best, best_t = nil, -1
     for line in ((st and st.stdout) or ""):gmatch("[^\n]+") do

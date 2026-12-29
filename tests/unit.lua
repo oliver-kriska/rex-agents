@@ -150,12 +150,39 @@ do
     return real_exec(argv)
   end
   A.proc_env = function() return nil end
-  local brain = "/Users/u/.gemini/antigravity-cli/brain/"
+  local brain = "/Users/u/.gemini/antigravity-cli/brain/" -- no index there: the newest folder decides
   lsof = "p42\nn/Users/u/Projects\nn" .. brain .. id1 .. "\nn" .. brain .. id1 .. "/scratch\nn" .. brain .. id1 .. "/.user_uploaded/x.jpg\n"
   check("agy conversation from its brain folder", A.agy_conversation(42, { "agy" }), id1)
   lsof = "n" .. brain .. id1 .. "/scratch\nn" .. brain .. id2 .. "/scratch\n"
   stat = "100 " .. brain .. id1 .. "\n200 " .. brain .. id2 .. "\n"
   check("agy: the newest of several conversations", A.agy_conversation(42, { "agy" }), id2)
+  -- agy's index names each subagent's parent
+  do
+    local id3 = "33333333-3333-4333-8333-333333333333"
+    local tmp = assert(real_exec({ "mktemp", "-d" })).stdout:gsub("%s+$", "")
+    local db, b = tmp .. "/conversation_summaries.db", tmp .. "/brain/"
+    local function sql(s)
+      local r = real_exec({ "/usr/bin/sqlite3", db, s })
+      assert(r.ok, r.stderr)
+    end
+    sql("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, parent_conversation_id text NOT NULL DEFAULT '');"
+      .. "INSERT INTO conversation_summaries VALUES ('" .. id1 .. "', ''), ('" .. id2 .. "', '" .. id1 .. "'), ('" .. id3 .. "', '" .. id2 .. "')")
+    lsof = "n" .. b .. id1 .. "\nn" .. b .. id2 .. "\n"
+    stat = "100 " .. b .. id1 .. "\n200 " .. b .. id2 .. "\n"
+    check("agy: a newer subagent folder is not the pane's conversation", A.agy_conversation(42, { "agy" }), id1)
+    lsof = "n" .. b .. id3 .. "\n"
+    check("agy: a subagent's subagent leads to the main conversation", A.agy_conversation(42, { "agy" }), id1)
+    sql("UPDATE conversation_summaries SET parent_conversation_id = '' WHERE conversation_id = '" .. id2 .. "'")
+    lsof = "n" .. b .. id1 .. "\nn" .. b .. id2 .. "\n"
+    check("agy: the newest of several main conversations", A.agy_conversation(42, { "agy" }), id2)
+    sql("DELETE FROM conversation_summaries WHERE conversation_id = '" .. id2 .. "'")
+    lsof = "n" .. b .. id3 .. "\n"
+    check("agy: a parent missing from the index is not used", A.agy_conversation(42, { "agy" }), id3)
+    sql("DROP TABLE conversation_summaries")
+    lsof = "n" .. b .. id1 .. "\nn" .. b .. id2 .. "\n"
+    check("agy: an index it cannot read falls back to the newest", A.agy_conversation(42, { "agy" }), id2)
+    real_exec({ "rm", "-r", tmp })
+  end
   lsof = "n/Users/u/brain/not-a-uuid\n"
   check("agy: started-with conversation as a last resort", A.agy_conversation(42, { "agy", "-r", id2 }), id2)
   check("agy: --conversation= form", A.agy_conversation(42, { "agy", "--conversation=" .. id1 }), id1)

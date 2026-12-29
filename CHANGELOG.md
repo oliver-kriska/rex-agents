@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: an Antigravity CLI (`agy`) pane that had used a subagent could be saved, and later resumed, with the subagent's conversation instead of the main one.
+
 ## v0.5.1 (2026-12-28)
 
 - Fixed: `pr_not_found_hint` in `rex-agents.local.lua` had no effect.

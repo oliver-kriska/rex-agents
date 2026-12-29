@@ -1104,6 +1104,14 @@ gy() { jq -c --arg f "$1" '[.panes[] | select(.session == "Agy" and .label == "g
 [ "$(gy revive)" = "[\"agy\",\"--model\",\"gm\",\"--conversation\",\"$GY_ID\"]" ] || fail "agy: revive continues the open conversation: $(gy revive)"
 [ "$(gy hub_name)" = '"gy"' ] || fail "agy: hub name from the pane label: $(gy hub_name)"
 jq -e '[.panes[] | select(.session == "Agy" and .label == "gyp")] | length == 0' "$AP" >/dev/null || fail "agy: print mode is not saved"
+# a subagent's open folder is saved as the main conversation it belongs to
+GY_MAIN=44444444-4444-4444-8444-444444444444
+/usr/bin/sqlite3 "$T/agy/conversation_summaries.db" "CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, parent_conversation_id text NOT NULL DEFAULT '');
+  INSERT INTO conversation_summaries VALUES ('$GY_MAIN', ''), ('$GY_ID', '$GY_MAIN')"
+"$RA" save >/dev/null
+[ "$(gy revive)" = "[\"agy\",\"--model\",\"gm\",\"--conversation\",\"$GY_MAIN\"]" ] || fail "agy: a subagent's folder is saved as its main conversation: $(gy revive)"
+rm "$T/agy/conversation_summaries.db"
+"$RA" save >/dev/null
 rx send-key -s Agy -b "$(bid_of Agy gy)" ctrl+c
 i=0; until [ "$("$RA" status --json | jq -r '[.panes[] | select(.session == "Agy" and .label == "gy")][0].state')" = "not running" ]; do
   i=$((i + 1)); [ $i -lt 100 ] || { "$RA" status; fail "agy: pane did not return to the shell"; }; sleep 0.2

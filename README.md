@@ -26,7 +26,7 @@ https://github.com/user-attachments/assets/59f85a04-6293-4381-8673-1e98ec55dafc
 - Native prompts need **Rex server preview.21+** and a compatible connected app. Older servers use floating terminal pickers.
 - **fzf** for terminal/fallback pickers; Homebrew installs it with rex-agents. Clone users: `brew install fzf`.
 - Claude Code, Amp and/or the Antigravity CLI (`agy`) installed and available to your shell for agent recovery.
-- macOS tools `ps`, `lsof`, `osascript` and `/usr/bin/nc` (normally already present).
+- macOS tools `ps`, `lsof`, `osascript`, `/usr/bin/sqlite3` and `/usr/bin/nc` (normally already present).
 
 This README describes `main`. Homebrew installs the version pinned in the [tap formula](Formula/rex-agents.rb). See the [changelog](CHANGELOG.md) for changes by version.
 
