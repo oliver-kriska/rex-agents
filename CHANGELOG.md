@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.2 (2026-12-29)
 
 - Fixed: an Antigravity CLI (`agy`) pane that had used a subagent could be saved, and later resumed, with the subagent's conversation instead of the main one.
 
