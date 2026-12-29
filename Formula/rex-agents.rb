@@ -1,8 +1,8 @@
 class RexAgents < Formula
   desc "Restore coding agents and project layouts after a Rex restart"
   homepage "https://github.com/oliver-kriska/rex-agents"
-  url "https://github.com/oliver-kriska/rex-agents/archive/refs/tags/v0.5.1.tar.gz"
-  sha256 "127624b567e883f9f830580318d9ef26f1ece63b701a3bf02cfb4b9d334b05a5"
+  url "https://github.com/oliver-kriska/rex-agents/archive/refs/tags/v0.5.2.tar.gz"
+  sha256 "be1c818afade9872298887235dc80ddb337504d82d515128f6ba8284b88326e7"
   license "MIT"
   head "https://github.com/oliver-kriska/rex-agents.git", branch: "main"
 
